@@ -27,6 +27,7 @@ type McpServer = {
   endpoint: string;
   accent: string;
   glyph: string;
+  example: string;
   custom?: boolean;
   logic?: string;
   toolCount?: number;
@@ -40,60 +41,53 @@ type GeneratedTool = {
   sampleInput: string;
   logicSummary: string;
 };
-type Packet = {
-  direction: "up" | "down";
-  label: string;
-  payload: unknown;
+type RouteDecision = {
+  toolName: string;
+  toolTitle: string;
+  arguments: Record<string, unknown>;
+  reason: string;
+  story: string[];
 };
 
 const builtInServers: McpServer[] = [
   {
     id: "utility",
     name: "Utility server",
-    description: "Everyday calculations and text operations.",
+    description: "Calculations, text changes, JSON formatting, and UUIDs.",
     endpoint: "/api/mcp?preset=utility",
     accent: "mint",
     glyph: "✦",
+    example: "Calculate (48 + 12) * 3",
     toolCount: 4,
   },
   {
     id: "web",
     name: "Web data server",
-    description: "Fresh information from public APIs.",
+    description: "Live weather and public GitHub repository information.",
     endpoint: "/api/mcp?preset=web",
     accent: "blue",
     glyph: "◎",
+    example: "What is the weather in Mumbai right now?",
     toolCount: 2,
   },
   {
     id: "productivity",
     name: "Productivity server",
-    description: "Time and safe workspace actions.",
+    description: "Current time and safe demo workspace actions.",
     endpoint: "/api/mcp?preset=productivity",
     accent: "amber",
     glyph: "□",
+    example: "What time is it in Asia/Kolkata?",
     toolCount: 2,
   },
 ];
 
-const providerLabels: Record<Provider, string> = {
-  demo: "Built-in generator",
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  openrouter: "OpenRouter",
-};
-
-function json(value: unknown) {
-  return JSON.stringify(value, null, 2);
-}
-
-function defaultInputs(tool: McpTool | null) {
-  const result: Record<string, string> = {};
-  for (const [name, schema] of Object.entries(tool?.inputSchema?.properties || {})) {
-    result[name] = schema.default === undefined ? "" : String(schema.default);
-  }
-  return result;
-}
+const providerOptions: { id: Provider; name: string; detail: string; badge?: string }[] = [
+  { id: "demo", name: "Built-in", detail: "Instant · no API key", badge: "Recommended" },
+  { id: "openai", name: "OpenAI", detail: "Use your model and key" },
+  { id: "anthropic", name: "Anthropic", detail: "Use your Claude model" },
+  { id: "openrouter", name: "OpenRouter", detail: "Choose from routed models" },
+];
 
 function customEndpoint(serverName: string, tool: GeneratedTool) {
   const query = new URLSearchParams({
@@ -109,6 +103,11 @@ function customEndpoint(serverName: string, tool: GeneratedTool) {
   return `/api/mcp?${query.toString()}`;
 }
 
+function responseText(value: unknown) {
+  return (value as { content?: { type: string; text?: string }[] })?.content?.find((item) => item.type === "text")?.text
+    || "The server returned structured data.";
+}
+
 export function McpGlassbox() {
   const [customServers, setCustomServers] = useState<McpServer[]>([]);
   const servers = useMemo(() => [...builtInServers, ...customServers], [customServers]);
@@ -116,13 +115,14 @@ export function McpGlassbox() {
   const [connectedServerId, setConnectedServerId] = useState<string | null>(null);
   const [tools, setTools] = useState<McpTool[]>([]);
   const [selectedToolName, setSelectedToolName] = useState("");
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [prompt, setPrompt] = useState(builtInServers[0].example);
   const [result, setResult] = useState<unknown>(null);
-  const [packets, setPackets] = useState<Packet[]>([]);
+  const [story, setStory] = useState<string[]>([]);
+  const [routeDecision, setRouteDecision] = useState<RouteDecision | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
-  const [packetOpen, setPacketOpen] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
 
   const [serverName, setServerName] = useState("My first server");
   const [serverDescription, setServerDescription] = useState("A small server created without writing code.");
@@ -135,23 +135,23 @@ export function McpGlassbox() {
 
   const selectedServer = servers.find((server) => server.id === selectedServerId) || servers[0];
   const connectedServer = servers.find((server) => server.id === connectedServerId) || null;
-  const selectedTool = tools.find((tool) => tool.name === selectedToolName) || null;
 
   const selectServer = (id: string) => {
+    const next = servers.find((server) => server.id === id) || servers[0];
     setSelectedServerId(id);
+    setPrompt(next.example);
     if (connectedServerId !== id) {
       setConnectedServerId(null);
       setTools([]);
       setSelectedToolName("");
-      setInputs({});
+      setStory([]);
+      setRouteDecision(null);
     }
     setResult(null);
     setMessage("");
   };
 
   const callRpc = async (endpoint: string, method: string, params: Record<string, unknown>, id: number) => {
-    const request = { jsonrpc: "2.0", id, method, params };
-    setPackets((current) => [...current, { direction: "up", label: method, payload: request }]);
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -159,10 +159,9 @@ export function McpGlassbox() {
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": "2026-07-28",
       },
-      body: JSON.stringify(request),
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     });
     const body = await response.json();
-    setPackets((current) => [...current, { direction: "down", label: `${method} result`, payload: body }]);
     if (!response.ok || body.error) throw new Error(body.error?.message || "MCP request failed");
     return body.result;
   };
@@ -170,52 +169,68 @@ export function McpGlassbox() {
   const connectClient = async () => {
     if (!selectedServer || busy) return;
     setBusy(true);
-    setMessage("Connecting client…");
-    setPackets([]);
+    setMessage("The client is meeting the server…");
     setResult(null);
+    setRouteDecision(null);
+    setStory([`The client opened a connection to ${selectedServer.name}.`]);
     try {
       await callRpc(selectedServer.endpoint, "server/discover", {}, 1);
+      setStory((current) => [...current, "The server replied: “Yes, I support MCP tools.”"]);
       const listed = await callRpc(selectedServer.endpoint, "tools/list", {}, 2);
       const nextTools: McpTool[] = listed.tools || [];
       setTools(nextTools);
       setConnectedServerId(selectedServer.id);
-      const first = nextTools[0] || null;
-      setSelectedToolName(first?.name || "");
-      setInputs(defaultInputs(first));
-      setMessage(`${nextTools.length} tools ready`);
+      setStory((current) => [...current, `The server shared ${nextTools.length} tools. The client can now choose between them automatically.`]);
+      setMessage("Connected. Ask for anything this server can do.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not connect");
+      const text = error instanceof Error ? error.message : "Could not connect";
+      setStory((current) => [...current, `The connection stopped because ${text.toLowerCase()}`]);
+      setMessage(text);
     } finally {
       setBusy(false);
     }
   };
 
-  const chooseTool = (tool: McpTool) => {
-    setSelectedToolName(tool.name);
-    setInputs(defaultInputs(tool));
-    setResult(null);
-  };
-
-  const callTool = async () => {
-    if (!connectedServer || !selectedTool || busy) return;
+  const runRequest = async () => {
+    if (!connectedServer || !prompt.trim() || !tools.length || busy) return;
     setBusy(true);
-    setMessage(`Calling ${selectedTool.name}…`);
+    setResult(null);
+    setSelectedToolName("");
+    setRouteDecision(null);
+    setMessage("The client is understanding your request…");
+    setStory([`You asked: “${prompt.trim()}”`, "The client is comparing your request with every available tool."]);
     try {
-      const args: Record<string, unknown> = {};
-      for (const [name, schema] of Object.entries(selectedTool.inputSchema?.properties || {})) {
-        const value = inputs[name] ?? "";
-        args[name] = schema.type === "number" ? Number(value) : schema.type === "boolean" ? value === "true" : value;
-      }
+      const routingResponse = await fetch("/api/route-intent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, serverName: connectedServer.name, tools }),
+      });
+      const routingBody = await routingResponse.json();
+      if (!routingResponse.ok) throw new Error(routingBody.error || "The client could not choose a tool");
+      const decision = routingBody as RouteDecision;
+      setRouteDecision(decision);
+      setSelectedToolName(decision.toolName);
+      setStory(decision.story);
+      setMessage(`The client chose ${decision.toolTitle}. The server is running it…`);
+
       const response = await callRpc(
         connectedServer.endpoint,
         "tools/call",
-        { name: selectedTool.name, arguments: args },
-        packets.length + 1,
+        { name: decision.toolName, arguments: decision.arguments },
+        Date.now(),
       );
+      const answer = responseText(response);
       setResult(response);
-      setMessage("Tool returned a response");
+      setStory([
+        ...decision.story,
+        `The client called ${decision.toolTitle} on the server.`,
+        `The server ran the tool and sent back: “${answer}”`,
+      ]);
+      setMessage("Done. The client chose, the server ran, and you got the answer.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Tool call failed");
+      const text = error instanceof Error ? error.message : "The request could not be completed";
+      setStory((current) => [...current, `The flow stopped because ${text.toLowerCase()}.`]);
+      setMessage(text);
     } finally {
       setBusy(false);
     }
@@ -230,15 +245,7 @@ export function McpGlassbox() {
       const response = await fetch("/api/generate-tool", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          serverName,
-          serverDescription,
-          toolName,
-          intent: toolIntent,
-          provider,
-          model,
-          apiKey,
-        }),
+        body: JSON.stringify({ serverName, serverDescription, toolName, intent: toolIntent, provider, model, apiKey }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not generate the tool");
@@ -261,6 +268,7 @@ export function McpGlassbox() {
       endpoint: customEndpoint(serverName.trim(), generated),
       accent: "violet",
       glyph: "✧",
+      example: `Use ${generated.name} with “${generated.sampleInput}”`,
       custom: true,
       logic: generated.logicSummary,
       toolCount: 1,
@@ -269,19 +277,25 @@ export function McpGlassbox() {
     setSelectedServerId(id);
     setConnectedServerId(null);
     setTools([]);
+    setPrompt(server.example);
     setSelectedToolName("");
+    setStory([]);
     setCreateOpen(false);
     setGenerated(null);
-    setMessage("Server added. Connect the client to use it.");
+    setMessage("Server added. Connect the client, then ask in plain English.");
   };
 
   const removeServer = (id: string) => {
     setCustomServers((current) => current.filter((server) => server.id !== id));
-    if (selectedServerId === id) setSelectedServerId("utility");
+    if (selectedServerId === id) {
+      setSelectedServerId("utility");
+      setPrompt(builtInServers[0].example);
+    }
     if (connectedServerId === id) {
       setConnectedServerId(null);
       setTools([]);
       setSelectedToolName("");
+      setStory([]);
     }
   };
 
@@ -291,26 +305,26 @@ export function McpGlassbox() {
         <button className="wordmark" onClick={() => selectServer("utility")} aria-label="OpenMCP UI home">
           <span><i /><i /><i /></span><b>OpenMCP UI</b>
         </button>
-        <p>servers → client → response</p>
+        <p>you ask → client chooses → server runs</p>
         <button className="create-button" onClick={() => setCreateOpen(true)}>＋ Create server</button>
       </header>
 
       <section className="minimal-hero">
-        <span>MODEL CONTEXT PROTOCOL · MADE SIMPLE</span>
-        <h1>Pick a server. Call a tool.</h1>
-        <p>The server owns the tools. The client connects to one server and calls them for you.</p>
+        <span>MODEL CONTEXT PROTOCOL · MADE HUMAN</span>
+        <h1>Say what you need.<br /><em>MCP handles the handoff.</em></h1>
+        <p>Write one request in plain English. The client finds the right tool, prepares the arguments, and asks the server to run it.</p>
         <div className="three-steps">
-          <div className={selectedServer ? "active" : ""}><b>1</b><span><strong>Choose a server</strong><small>See what it can do</small></span></div>
+          <div className={selectedServer ? "active" : ""}><b>1</b><span><strong>Pick a server</strong><small>It owns the tools</small></span></div>
           <i>→</i>
-          <div className={connectedServer ? "active" : ""}><b>2</b><span><strong>Connect the client</strong><small>Discover its tools</small></span></div>
+          <div className={connectedServer ? "active" : ""}><b>2</b><span><strong>Ask naturally</strong><small>No tool selection</small></span></div>
           <i>→</i>
-          <div className={result ? "active" : ""}><b>3</b><span><strong>Call a tool</strong><small>Get the response</small></span></div>
+          <div className={result ? "active" : ""}><b>3</b><span><strong>Watch it happen</strong><small>Choice, arguments, result</small></span></div>
         </div>
       </section>
 
       <section className="minimal-workspace">
         <aside className="server-list">
-          <div className="section-title"><span>01</span><div><h2>Servers</h2><p>{servers.length} available</p></div></div>
+          <div className="section-title"><span>01</span><div><h2>Choose a server</h2><p>{servers.length} ready to use</p></div></div>
           <div className="server-items">
             {servers.map((server) => (
               <button key={server.id} className={`server-item ${selectedServerId === server.id ? "selected" : ""}`} onClick={() => selectServer(server.id)}>
@@ -320,112 +334,116 @@ export function McpGlassbox() {
               </button>
             ))}
           </div>
-          <button className="new-server-card" onClick={() => setCreateOpen(true)}><span>＋</span><div><strong>Create with AI</strong><small>Describe it. No code.</small></div></button>
+          <button className="new-server-card" onClick={() => setCreateOpen(true)}><span>＋</span><div><strong>Create your own server</strong><small>AI writes the safe tool logic</small></div></button>
         </aside>
 
         <section className="server-detail">
           <div className="section-title"><span>02</span><div><h2>{selectedServer.name}</h2><p>{selectedServer.description}</p></div></div>
           <div className="server-meta">
             <div><small>STATUS</small><strong><i /> Online</strong></div>
-            <div><small>TRANSPORT</small><strong>Streamable HTTP</strong></div>
+            <div><small>CONNECTION</small><strong>HTTP</strong></div>
             <div><small>TOOLS</small><strong>{selectedServer.toolCount}</strong></div>
           </div>
-          {selectedServer.logic && <div className="logic-note"><span>AI LOGIC</span><p>{selectedServer.logic}</p></div>}
+          <div className="mcp-truth"><span>THE SIMPLE TRUTH</span><p><strong>The client chooses.</strong> The server shares and runs the tools.</p></div>
+          {selectedServer.logic && <div className="logic-note"><span>GENERATED LOGIC</span><p>{selectedServer.logic}</p></div>}
 
           {connectedServerId === selectedServer.id ? (
             <div className="tool-list">
-              <div className="tool-list-title"><span>Discovered tools</span><small>Click one to use it</small></div>
+              <div className="tool-list-title"><span>Tools the client can choose</span><small>You do not need to click one</small></div>
               {tools.map((tool) => (
-                <button key={tool.name} className={selectedToolName === tool.name ? "selected" : ""} onClick={() => chooseTool(tool)}>
-                  <span>{tool.annotations?.readOnlyHint === false ? "!" : "↗"}</span>
+                <div key={tool.name} className={selectedToolName === tool.name ? "selected" : ""}>
+                  <span>{selectedToolName === tool.name ? "✓" : tool.annotations?.readOnlyHint === false ? "!" : "↗"}</span>
                   <div><strong>{tool.title || tool.name.replaceAll("_", " ")}</strong><small>{tool.description}</small></div>
-                  <code>{tool.name}</code>
-                </button>
+                  <code>{selectedToolName === tool.name ? "chosen automatically" : "available"}</code>
+                </div>
               ))}
             </div>
           ) : (
             <div className="connect-empty">
               <div className={`big-server-icon ${selectedServer.accent}`}>{selectedServer.glyph}</div>
-              <h3>Connect the client to see its tools</h3>
-              <p>The client will ask this server what it offers. No setup or code is required.</p>
+              <h3>First, connect the client</h3>
+              <p>The server will share its tool menu. After that, the client chooses the right tool for every request.</p>
               <button onClick={connectClient} disabled={busy}>{busy ? "Connecting…" : "Connect client →"}</button>
             </div>
           )}
-          {selectedServer.custom && <button className="remove-server" onClick={() => removeServer(selectedServer.id)}>remove this server</button>}
+          {selectedServer.custom && <button className="remove-server" onClick={() => removeServer(selectedServer.id)}>Remove this server</button>}
         </section>
 
         <aside className="client-panel-minimal">
-          <div className="section-title"><span>03</span><div><h2>Client</h2><p>{connectedServer ? "connected" : "waiting for a server"}</p></div></div>
+          <div className="section-title"><span>03</span><div><h2>Ask the client</h2><p>{connectedServer ? "it will choose for you" : "connect a server first"}</p></div></div>
           <div className={`client-card ${connectedServer ? "connected" : ""}`}>
             <div className="client-orb">◇</div>
             <div><small>MCP CLIENT</small><strong>{connectedServer ? `Connected to ${connectedServer.name}` : "Not connected"}</strong></div>
-            <span>{connectedServer ? "LIVE" : "IDLE"}</span>
+            <span>{connectedServer ? "READY" : "IDLE"}</span>
           </div>
 
-          {connectedServer && selectedTool ? (
-            <div className="call-box">
-              <div className="call-heading"><span>CALL TOOL</span><code>{selectedTool.name}</code></div>
-              {Object.entries(selectedTool.inputSchema?.properties || {}).map(([name, schema]) => (
-                <label key={name}>{name}{schema.enum ? (
-                  <select value={inputs[name] || ""} onChange={(event) => setInputs((current) => ({ ...current, [name]: event.target.value }))}>
-                    <option value="">choose…</option>
-                    {schema.enum.map((option) => <option key={option} value={option}>{option}</option>)}
-                  </select>
-                ) : (
-                  <textarea value={inputs[name] || ""} placeholder={schema.description || `Enter ${name}`} onChange={(event) => setInputs((current) => ({ ...current, [name]: event.target.value }))} />
-                )}</label>
-              ))}
-              {!Object.keys(selectedTool.inputSchema?.properties || {}).length && <p className="no-input">This tool needs no input.</p>}
-              <button className="call-button" onClick={callTool} disabled={busy}>{busy ? "Working…" : selectedTool.annotations?.readOnlyHint === false ? "Confirm & call →" : "Call tool →"}</button>
+          {connectedServer ? (
+            <div className="intent-box">
+              <label htmlFor="client-request">What do you want done?</label>
+              <textarea id="client-request" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Ask in plain English…" />
+              <button className="example-prompt" onClick={() => setPrompt(connectedServer.example)}>Try: {connectedServer.example}</button>
+              <button className="call-button" onClick={runRequest} disabled={busy || !prompt.trim()}>{busy ? "Choosing and running…" : "Let the client choose & run →"}</button>
             </div>
           ) : (
-            <div className="client-empty"><span>←</span><p>Choose a server and connect the client.</p></div>
+            <div className="client-empty"><span>←</span><p>Choose a server and connect it. Then just describe what you want.</p></div>
           )}
 
-          {result !== null && <div className="result-box"><div><span>RESPONSE</span><button onClick={() => setPacketOpen(true)}>view JSON</button></div><p>{(result as { content?: { type: string; text?: string }[] }).content?.find((item) => item.type === "text")?.text || "The tool returned structured data."}</p></div>}
+          {routeDecision && <div className="route-choice"><span>AUTO-SELECTED</span><strong>{routeDecision.toolTitle}</strong><p>Because {routeDecision.reason}.</p></div>}
+          {result !== null && <div className="result-box"><div><span>ANSWER FROM THE SERVER</span></div><p>{responseText(result)}</p></div>}
+          {story.length > 0 && <div className="story-preview"><div><strong>What just happened</strong><button onClick={() => setStoryOpen(true)}>See all {story.length} steps</button></div><p>{story[story.length - 1]}</p></div>}
           {message && <p className="status-message">{message}</p>}
         </aside>
       </section>
 
-      <footer className="minimal-footer"><span><i /> OpenMCP UI</span><p>A tiny visual lab for servers, clients, and tools.</p><button onClick={() => setPacketOpen(true)}>{packets.length} protocol messages ↗</button></footer>
+      <footer className="minimal-footer"><span><i /> OpenMCP UI</span><p>Ask naturally. The client handles the tool call.</p><button onClick={() => setStoryOpen(true)}>See the simple history ↗</button></footer>
 
       {createOpen && (
         <div className="simple-modal-backdrop" onClick={() => setCreateOpen(false)}>
           <section className="create-modal" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="create-title">
             <button className="modal-close" onClick={() => setCreateOpen(false)}>×</button>
-            <span className="modal-eyebrow">CREATE SERVER WITH AI</span>
-            <h2 id="create-title">Describe the tool. We’ll build the logic.</h2>
-            <p>No code editor. The generator creates a safe runnable tool and hosts it inside this playground.</p>
+            <span className="modal-eyebrow">CREATE A FUNCTIONING MCP SERVER</span>
+            <h2 id="create-title">Describe it. Choose your AI. Run it.</h2>
+            <p>You provide the idea. The generator creates safe working tool logic that this client can discover and call.</p>
+            <div className="modal-steps"><span><b>1</b> Describe</span><span><b>2</b> Choose generator</span><span><b>3</b> Add server</span></div>
             <div className="create-fields">
-              <label>Server name<input value={serverName} onChange={(event) => setServerName(event.target.value)} /></label>
-              <label>Server description<input value={serverDescription} onChange={(event) => setServerDescription(event.target.value)} /></label>
-              <label>Tool name<input value={toolName} onChange={(event) => setToolName(event.target.value.replace(/[^a-zA-Z0-9_-]/g, "_"))} /></label>
-              <label>What should the tool do?<textarea value={toolIntent} onChange={(event) => setToolIntent(event.target.value)} placeholder="For example: count the words in the input text" /></label>
+              <label>Server name<input value={serverName} onChange={(event) => { setServerName(event.target.value); setGenerated(null); }} /></label>
+              <label>What is this server for?<input value={serverDescription} onChange={(event) => { setServerDescription(event.target.value); setGenerated(null); }} /></label>
+              <label>Tool name<input value={toolName} onChange={(event) => { setToolName(event.target.value.replace(/[^a-zA-Z0-9_-]/g, "_")); setGenerated(null); }} /></label>
+              <label>What should the tool do?<textarea value={toolIntent} onChange={(event) => { setToolIntent(event.target.value); setGenerated(null); }} placeholder="For example: count the words in any text" /></label>
             </div>
-            <details className="model-options">
-              <summary>Use my own AI model <span>optional</span></summary>
+
+            <fieldset className="model-picker">
+              <legend>Choose how to generate the logic</legend>
+              <p>Built-in works immediately. Or use your preferred AI provider.</p>
               <div>
-                <label>Provider<select value={provider} onChange={(event) => setProvider(event.target.value as Provider)}>{(Object.keys(providerLabels) as Provider[]).map((item) => <option key={item} value={item}>{providerLabels[item]}</option>)}</select></label>
-                {provider !== "demo" && <><label>Model ID<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Exact model ID" /></label><label>API key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Used for this request only" /></label></>}
+                {providerOptions.map((option) => (
+                  <button type="button" key={option.id} className={provider === option.id ? "selected" : ""} onClick={() => { setProvider(option.id); setGenerated(null); }}>
+                    <span>{option.badge || "AI provider"}</span><strong>{option.name}</strong><small>{option.detail}</small><i>{provider === option.id ? "✓" : ""}</i>
+                  </button>
+                ))}
               </div>
-            </details>
-            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy}>{busy ? "Generating logic…" : "✦ Generate functioning tool"}</button> : (
+            </fieldset>
+
+            {provider !== "demo" && <div className="provider-fields"><div><strong>Connect {providerOptions.find((option) => option.id === provider)?.name}</strong><small>Your key is used only for this generation request.</small></div><label>Model ID<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Enter the exact model ID" /></label><label>API key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Paste your API key" /></label></div>}
+
+            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy}>{busy ? "Generating logic…" : `✦ Generate with ${providerOptions.find((option) => option.id === provider)?.name}`}</button> : (
               <div className="generated-card">
-                <div><span>✓</span><p><strong>{generated.name} is runnable</strong><small>{generated.logicSummary}</small></p></div>
-                <dl><div><dt>Input</dt><dd>{generated.argument}</dd></div><div><dt>Logic</dt><dd>{generated.operation}</dd></div><div><dt>Try</dt><dd>{generated.sampleInput}</dd></div></dl>
-                <button onClick={addGeneratedServer}>Add server →</button>
+                <div><span>✓</span><p><strong>{generated.name} is ready to run</strong><small>{generated.logicSummary}</small></p></div>
+                <dl><div><dt>INPUT</dt><dd>{generated.argument}</dd></div><div><dt>LOGIC</dt><dd>{generated.operation}</dd></div><div><dt>EXAMPLE</dt><dd>{generated.sampleInput}</dd></div></dl>
+                <button onClick={addGeneratedServer}>Add server to the playground →</button>
               </div>
             )}
           </section>
         </div>
       )}
 
-      {packetOpen && (
-        <div className="simple-modal-backdrop" onClick={() => setPacketOpen(false)}>
-          <section className="packet-modal" onClick={(event) => event.stopPropagation()}>
-            <button className="modal-close" onClick={() => setPacketOpen(false)}>×</button>
-            <span className="modal-eyebrow">PROTOCOL MESSAGES</span><h2>What the client sent and received</h2>
-            <div className="packet-rows">{packets.length ? packets.map((packet, index) => <details key={`${packet.label}-${index}`}><summary><span>{packet.direction === "up" ? "↑" : "↓"}</span><strong>{packet.label}</strong><small>{packet.direction === "up" ? "client → server" : "server → client"}</small></summary><pre>{json(packet.payload)}</pre></details>) : <p>No messages yet. Connect a client or call a tool.</p>}</div>
+      {storyOpen && (
+        <div className="simple-modal-backdrop" onClick={() => setStoryOpen(false)}>
+          <section className="story-modal" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="story-title">
+            <button className="modal-close" onClick={() => setStoryOpen(false)}>×</button>
+            <span className="modal-eyebrow">NO TECHNICAL JARGON</span><h2 id="story-title">What happened, step by step</h2>
+            <p className="story-intro">This is the MCP conversation translated into normal language.</p>
+            <ol className="story-rows">{story.length ? story.map((sentence, index) => <li key={`${sentence}-${index}`}><span>{index + 1}</span><p>{sentence}</p></li>) : <li><span>1</span><p>Connect a server and ask the client something. The story will appear here.</p></li>}</ol>
           </section>
         </div>
       )}

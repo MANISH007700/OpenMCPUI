@@ -29,21 +29,25 @@ test("server-renders the minimal OpenMCP UI experience", async () => {
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>OpenMCP UI — Build and use MCP tools without code<\/title>/i);
-  assert.match(html, /Pick a server\. Call a tool\./);
+  assert.match(html, /<title>OpenMCP UI — Ask naturally, watch MCP handle the handoff<\/title>/i);
+  assert.match(html, /Say what you need\./);
+  assert.match(html, /MCP handles the handoff\./);
   assert.match(html, /Utility server/);
   assert.match(html, /Web data server/);
   assert.match(html, /Productivity server/);
   assert.match(html, /Connect client/);
-  assert.match(html, /Create with AI/);
+  assert.match(html, /Ask naturally/);
+  assert.match(html, /Create your own server/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
   assert.doesNotMatch(html, /mcp\.figma\.com\/mcp\/html-to-design\/capture\.js/i);
 });
 
 test("ships the live MCP routes, social card, and Netlify configuration", async () => {
-  const [mcpRoute, generatorRoute, netlifyConfig] = await Promise.all([
+  const [mcpRoute, generatorRoute, routerRoute, componentSource, netlifyConfig] = await Promise.all([
     readFile(new URL("../app/api/mcp/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/generate-tool/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/route-intent/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/mcp-glassbox.tsx", import.meta.url), "utf8"),
     readFile(new URL("../netlify.toml", import.meta.url), "utf8"),
   ]);
 
@@ -57,6 +61,12 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(generatorRoute, /api\.anthropic\.com/);
   assert.match(generatorRoute, /openrouter\.ai/);
   assert.match(generatorRoute, /slugify/);
+  assert.match(routerRoute, /chooseTool/);
+  assert.match(routerRoute, /extractArguments/);
+  assert.match(routerRoute, /The client read your request/);
+  assert.match(componentSource, /Let the client choose & run/);
+  assert.match(componentSource, /Choose how to generate the logic/);
+  assert.match(componentSource, /What happened, step by step/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));

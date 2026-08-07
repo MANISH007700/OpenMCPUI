@@ -245,24 +245,42 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
     };
   }
   if (name === "weather_current") {
-    const requested = String(args.location || "Delhi").toLowerCase();
-    const city = cities[requested] || cities.delhi;
+    const requested = String(args.location || "Delhi").trim();
+    let city = cities[requested.toLowerCase()];
     try {
+      if (!city) {
+        const geocodingUrl = new URL("https://geocoding-api.open-meteo.com/v1/search");
+        geocodingUrl.searchParams.set("name", requested);
+        geocodingUrl.searchParams.set("count", "1");
+        geocodingUrl.searchParams.set("language", "en");
+        const geocodingResponse = await fetch(geocodingUrl, { headers: { Accept: "application/json" } });
+        const geocoding = await geocodingResponse.json();
+        const match = geocoding.results?.[0];
+        if (!geocodingResponse.ok || !match) throw new Error("city not found");
+        city = { lat: match.latitude, lon: match.longitude, label: [match.name, match.country].filter(Boolean).join(", ") };
+      }
+      const imperial = String(args.units || "metric") === "imperial";
       const url = new URL("https://api.open-meteo.com/v1/forecast");
       url.searchParams.set("latitude", String(city.lat));
       url.searchParams.set("longitude", String(city.lon));
       url.searchParams.set("current", "temperature_2m,apparent_temperature,wind_speed_10m,weather_code");
       url.searchParams.set("timezone", "auto");
+      if (imperial) {
+        url.searchParams.set("temperature_unit", "fahrenheit");
+        url.searchParams.set("wind_speed_unit", "mph");
+      }
       const response = await fetch(url, { headers: { Accept: "application/json" } });
       if (!response.ok) throw new Error("weather upstream unavailable");
       const data = await response.json();
       const current = data.current;
+      const temperatureUnit = imperial ? "°F" : "°C";
+      const windUnit = imperial ? "mph" : "km/h";
       return {
         resultType: "complete",
         content: [
           {
             type: "text",
-            text: `It is ${current.temperature_2m}°C in ${city.label}, feels like ${current.apparent_temperature}°C, with wind at ${current.wind_speed_10m} km/h.`,
+            text: `It is ${current.temperature_2m}${temperatureUnit} in ${city.label}, feels like ${current.apparent_temperature}${temperatureUnit}, with wind at ${current.wind_speed_10m} ${windUnit}.`,
           },
         ],
         structuredContent: { location: city.label, ...current },
@@ -270,7 +288,7 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
     } catch {
       return {
         resultType: "complete",
-        content: [{ type: "text", text: `${city.label} weather could not be refreshed, so no live value was returned.` }],
+        content: [{ type: "text", text: `${requested} weather could not be refreshed, so no live value was returned.` }],
         isError: true,
       };
     }

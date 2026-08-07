@@ -21,22 +21,22 @@ export async function generateMetadata(): Promise<Metadata> {
   const imageUrl = new URL("/og.png", origin).toString();
   return {
     metadataBase: new URL(origin),
-    title: "OpenMCP UI — Build and use MCP tools without code",
+    title: "OpenMCP UI — Ask naturally, watch MCP handle the handoff",
     description:
-      "Choose an MCP server, connect a client, call its tools, or generate a functioning server from plain English.",
+      "Connect an MCP server, ask in plain English, and watch the client choose the right tool and arguments automatically.",
     icons: {
       icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
     },
     openGraph: {
       title: "OpenMCP UI",
-      description: "Pick a server. Connect a client. Call a tool.",
+      description: "You ask. The client chooses. The server runs.",
       type: "website",
       images: [{ url: imageUrl, width: 1200, height: 630, alt: "OpenMCP UI server and client interface" }],
     },
     twitter: {
       card: "summary_large_image",
       title: "OpenMCP UI",
-      description: "Pick a server. Connect a client. Call a tool.",
+      description: "You ask. The client chooses. The server runs.",
       images: [imageUrl],
     },
   };
