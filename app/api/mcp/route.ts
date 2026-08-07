@@ -1,0 +1,241 @@
+import { NextResponse } from "next/server";
+
+const VERSION = "2026-07-28";
+
+const tools = [
+  {
+    name: "weather_current",
+    title: "Current weather",
+    description: "Get current temperature, weather conditions, and wind for a supported city.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        location: { type: "string", description: "City name" },
+        units: { type: "string", enum: ["metric", "imperial"], default: "metric" },
+      },
+      required: ["location"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "calculator_arithmetic",
+    title: "Arithmetic calculator",
+    description: "Evaluate a basic arithmetic expression.",
+    inputSchema: {
+      type: "object",
+      properties: { expression: { type: "string" } },
+      required: ["expression"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "github_repo_summary",
+    title: "GitHub repository summary",
+    description: "Read public metadata for an owner/repository pair.",
+    inputSchema: {
+      type: "object",
+      properties: { repository: { type: "string", description: "owner/repository" } },
+      required: ["repository"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "workspace_note_create",
+    title: "Create workspace note",
+    description: "Demonstrate a state-changing tool without persisting real data.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        body: { type: "string" },
+      },
+      required: ["title"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+];
+
+const cities: Record<string, { lat: number; lon: number; label: string }> = {
+  delhi: { lat: 28.6139, lon: 77.209, label: "Delhi" },
+  bengaluru: { lat: 12.9716, lon: 77.5946, label: "Bengaluru" },
+  bangalore: { lat: 12.9716, lon: 77.5946, label: "Bengaluru" },
+  london: { lat: 51.5072, lon: -0.1276, label: "London" },
+  "new york": { lat: 40.7128, lon: -74.006, label: "New York" },
+};
+
+function result(id: string | number | null, value: unknown, status = 200) {
+  return NextResponse.json(
+    { jsonrpc: "2.0", id, result: value },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+function error(id: string | number | null, code: number, message: string, status = 400) {
+  return NextResponse.json(
+    { jsonrpc: "2.0", id, error: { code, message } },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+function calculate(expression: string) {
+  if (!/^[\d\s()+\-*/.]+$/.test(expression) || expression.length > 80) {
+    throw new Error("Only basic arithmetic expressions are accepted.");
+  }
+  const tokens = expression.match(/\d*\.?\d+|[()+\-*/]/g) || [];
+  let cursor = 0;
+
+  const parsePrimary = (): number => {
+    const token = tokens[cursor++];
+    if (token === "(") {
+      const value = parseExpression();
+      if (tokens[cursor++] !== ")") throw new Error("Unbalanced parentheses.");
+      return value;
+    }
+    if (token === "+") return parsePrimary();
+    if (token === "-") return -parsePrimary();
+    const value = Number(token);
+    if (!Number.isFinite(value)) throw new Error("Invalid number.");
+    return value;
+  };
+
+  const parseTerm = (): number => {
+    let value = parsePrimary();
+    while (tokens[cursor] === "*" || tokens[cursor] === "/") {
+      const operator = tokens[cursor++];
+      const right = parsePrimary();
+      if (operator === "/" && right === 0) throw new Error("Division by zero.");
+      value = operator === "*" ? value * right : value / right;
+    }
+    return value;
+  };
+
+  const parseExpression = (): number => {
+    let value = parseTerm();
+    while (tokens[cursor] === "+" || tokens[cursor] === "-") {
+      const operator = tokens[cursor++];
+      const right = parseTerm();
+      value = operator === "+" ? value + right : value - right;
+    }
+    return value;
+  };
+
+  const value = parseExpression();
+  if (cursor !== tokens.length || !Number.isFinite(value)) {
+    throw new Error("Invalid arithmetic expression.");
+  }
+  return value;
+}
+
+async function callTool(name: string, args: Record<string, unknown>) {
+  if (name === "weather_current") {
+    const requested = String(args.location || "Delhi").toLowerCase();
+    const city = cities[requested] || cities.delhi;
+    try {
+      const url = new URL("https://api.open-meteo.com/v1/forecast");
+      url.searchParams.set("latitude", String(city.lat));
+      url.searchParams.set("longitude", String(city.lon));
+      url.searchParams.set("current", "temperature_2m,apparent_temperature,wind_speed_10m,weather_code");
+      url.searchParams.set("timezone", "auto");
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error("weather upstream unavailable");
+      const data = await response.json();
+      const current = data.current;
+      return {
+        resultType: "complete",
+        content: [
+          {
+            type: "text",
+            text: `It is ${current.temperature_2m}°C in ${city.label}, feels like ${current.apparent_temperature}°C, with wind at ${current.wind_speed_10m} km/h.`,
+          },
+        ],
+        structuredContent: { location: city.label, ...current },
+      };
+    } catch {
+      return {
+        resultType: "complete",
+        content: [{ type: "text", text: `${city.label} weather could not be refreshed, so no live value was returned.` }],
+        isError: true,
+      };
+    }
+  }
+  if (name === "calculator_arithmetic") {
+    const expression = String(args.expression || "0");
+    const value = calculate(expression);
+    return {
+      resultType: "complete",
+      content: [{ type: "text", text: `${expression} = ${value}` }],
+      structuredContent: { expression, value },
+    };
+  }
+  if (name === "github_repo_summary") {
+    const repository = String(args.repository || "");
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Use owner/repository format.");
+    const response = await fetch(`https://api.github.com/repos/${repository}`, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "mcp-glassbox" },
+    });
+    if (!response.ok) throw new Error(`GitHub returned ${response.status}.`);
+    const data = await response.json();
+    return {
+      resultType: "complete",
+      content: [{ type: "text", text: `${data.full_name} has ${data.stargazers_count} stars, ${data.forks_count} forks, and uses ${data.language || "multiple languages"}. ${data.description || "No description is set."}` }],
+      structuredContent: { repository: data.full_name, stars: data.stargazers_count, forks: data.forks_count, language: data.language },
+    };
+  }
+  if (name === "workspace_note_create") {
+    const title = String(args.title || "Untitled note");
+    return {
+      resultType: "complete",
+      content: [{ type: "text", text: `Demo note “${title}” was accepted. Nothing was persisted outside this request.` }],
+      structuredContent: { id: `demo-${Date.now()}`, title, persisted: false },
+    };
+  }
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+export async function POST(request: Request) {
+  let message: { id?: string | number; method?: string; params?: Record<string, unknown> };
+  try {
+    message = await request.json();
+  } catch {
+    return error(null, -32700, "Parse error");
+  }
+  const id = message.id ?? null;
+  if (message.method === "initialize") {
+    return result(id, {
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "mcp-glassbox-demo", version: "1.0.0" },
+    });
+  }
+  if (message.method === "notifications/initialized") {
+    return new Response(null, { status: 202 });
+  }
+  if (message.method === "server/discover") {
+    return result(id, {
+      resultType: "complete",
+      supportedVersions: [VERSION, "2025-11-25", "2025-06-18"],
+      capabilities: { tools: { listChanged: false } },
+      ttlMs: 3_600_000,
+      cacheScope: "public",
+      _meta: { "io.modelcontextprotocol/serverInfo": { name: "mcp-glassbox-demo", version: "1.0.0" } },
+    });
+  }
+  if (message.method === "tools/list") {
+    return result(id, { resultType: "complete", tools, ttlMs: 300_000, cacheScope: "public" });
+  }
+  if (message.method === "tools/call") {
+    const params = message.params || {};
+    try {
+      const value = await callTool(String(params.name || ""), (params.arguments || {}) as Record<string, unknown>);
+      return result(id, value);
+    } catch (caught) {
+      const messageText = caught instanceof Error ? caught.message : "Tool execution failed";
+      return result(id, {
+        resultType: "complete",
+        content: [{ type: "text", text: messageText }],
+        isError: true,
+      });
+    }
+  }
+  return error(id, -32601, "Method not found", 404);
+}
