@@ -29,6 +29,38 @@ const tools = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "text_transform",
+    title: "Text transform",
+    description: "Convert text to uppercase, lowercase, reverse it, or create a URL slug.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Text to transform" },
+        action: { type: "string", enum: ["uppercase", "lowercase", "reverse", "slugify"], default: "uppercase" },
+      },
+      required: ["text", "action"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "json_format",
+    title: "JSON formatter",
+    description: "Validate and neatly format a JSON string.",
+    inputSchema: {
+      type: "object",
+      properties: { json: { type: "string", description: "JSON text" } },
+      required: ["json"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "uuid_generate",
+    title: "UUID generator",
+    description: "Generate a random UUID using the server runtime.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: "github_repo_summary",
     title: "GitHub repository summary",
     description: "Read public metadata for an owner/repository pair.",
@@ -53,13 +85,32 @@ const tools = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
+  {
+    name: "datetime_now",
+    title: "Current date and time",
+    description: "Get the current server time formatted for a timezone.",
+    inputSchema: {
+      type: "object",
+      properties: { timezone: { type: "string", description: "IANA timezone, for example Asia/Kolkata", default: "UTC" } },
+      required: [],
+    },
+    annotations: { readOnlyHint: true },
+  },
 ];
+
+const presetTools: Record<string, string[]> = {
+  utility: ["calculator_arithmetic", "text_transform", "json_format", "uuid_generate"],
+  web: ["weather_current", "github_repo_summary"],
+  productivity: ["datetime_now", "workspace_note_create"],
+};
 
 type WorkshopTool = {
   name: string;
   title: string;
   description: string;
   argument: string;
+  operation: string;
+  template: string;
   inputSchema: {
     type: "object";
     properties: Record<string, { type: "string"; description: string }>;
@@ -77,11 +128,16 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
   const argument = /^[a-zA-Z0-9_]{1,48}$/.test(rawArgument) ? rawArgument : "input";
   const description = (params.get("description") || "Handle a workshop input").slice(0, 240);
   const mutation = params.get("mutation") === "true";
+  const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template"]);
+  const requestedOperation = params.get("operation") || "echo";
+  const operation = allowedOperations.has(requestedOperation) ? requestedOperation : "echo";
   return {
     name,
     title: name.replaceAll("_", " "),
     description,
     argument,
+    operation,
+    template: (params.get("template") || "{input}").slice(0, 220),
     inputSchema: {
       type: "object",
       properties: { [argument]: { type: "string", description: `Value passed to ${name}` } },
@@ -165,15 +221,26 @@ function calculate(expression: string) {
 async function callTool(name: string, args: Record<string, unknown>, workshopTool?: WorkshopTool | null) {
   if (workshopTool && name === workshopTool.name) {
     const value = String(args[workshopTool.argument] || "");
+    let output: string;
+    if (workshopTool.operation === "uppercase") output = value.toUpperCase();
+    else if (workshopTool.operation === "lowercase") output = value.toLowerCase();
+    else if (workshopTool.operation === "reverse") output = Array.from(value).reverse().join("");
+    else if (workshopTool.operation === "word_count") output = `${value.trim() ? value.trim().split(/\s+/).length : 0} words`;
+    else if (workshopTool.operation === "slugify") output = value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    else if (workshopTool.operation === "extract_numbers") output = (value.match(/-?\d*\.?\d+/g) || []).join(", ") || "No numbers found";
+    else if (workshopTool.operation === "calculate") output = String(calculate(value));
+    else if (workshopTool.operation === "template") output = workshopTool.template.replace("{input}", value);
+    else output = value;
     return {
       resultType: "complete",
-      content: [{ type: "text", text: `${workshopTool.name} handled “${value}” through the server you built in MCP Glassbox.` }],
+      content: [{ type: "text", text: output }],
       structuredContent: {
         workshop: true,
         tool: workshopTool.name,
         argument: workshopTool.argument,
-        value,
-        mutated: !workshopTool.annotations.readOnlyHint,
+        input: value,
+        output,
+        operation: workshopTool.operation,
       },
     };
   }
@@ -217,6 +284,27 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
       structuredContent: { expression, value },
     };
   }
+  if (name === "text_transform") {
+    const text = String(args.text || "");
+    const action = String(args.action || "uppercase");
+    const transformed = action === "lowercase"
+      ? text.toLowerCase()
+      : action === "reverse"
+        ? Array.from(text).reverse().join("")
+        : action === "slugify"
+          ? text.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
+          : text.toUpperCase();
+    return { resultType: "complete", content: [{ type: "text", text: transformed }], structuredContent: { action, input: text, output: transformed } };
+  }
+  if (name === "json_format") {
+    const parsed = JSON.parse(String(args.json || "{}"));
+    const formatted = JSON.stringify(parsed, null, 2);
+    return { resultType: "complete", content: [{ type: "text", text: formatted }], structuredContent: parsed };
+  }
+  if (name === "uuid_generate") {
+    const value = crypto.randomUUID();
+    return { resultType: "complete", content: [{ type: "text", text: value }], structuredContent: { uuid: value } };
+  }
   if (name === "github_repo_summary") {
     const repository = String(args.repository || "");
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Use owner/repository format.");
@@ -239,12 +327,29 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
       structuredContent: { id: `demo-${Date.now()}`, title, persisted: false },
     };
   }
+  if (name === "datetime_now") {
+    const timezone = String(args.timezone || "UTC");
+    const now = new Date();
+    let formatted: string;
+    try {
+      formatted = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "long", timeZone: timezone }).format(now);
+    } catch {
+      throw new Error("Use a valid IANA timezone such as UTC or Asia/Kolkata.");
+    }
+    return { resultType: "complete", content: [{ type: "text", text: formatted }], structuredContent: { iso: now.toISOString(), timezone, formatted } };
+  }
   throw new Error(`Unknown tool: ${name}`);
 }
 
 export async function POST(request: Request) {
   const workshopTool = workshopToolFrom(request);
-  const activeTools = workshopTool ? [workshopTool] : tools;
+  const requestUrl = new URL(request.url);
+  const preset = requestUrl.searchParams.get("preset") || "";
+  const activeTools = workshopTool
+    ? [workshopTool]
+    : presetTools[preset]
+      ? tools.filter((tool) => presetTools[preset].includes(tool.name))
+      : tools;
   let message: { id?: string | number; method?: string; params?: Record<string, unknown> };
   try {
     message = await request.json();

@@ -23,30 +23,27 @@ async function render(pathname = "/") {
   );
 }
 
-test("server-renders the MCP Glassbox experience", async () => {
+test("server-renders the minimal OpenMCP UI experience", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>MCP Glassbox — Model Context Protocol, made visible<\/title>/i);
-  assert.match(html, /Build both sides\. Watch them/);
-  assert.match(html, /<em>talk\.<\/em>/);
-  assert.match(html, /MCP IN ONE PICTURE/);
-  assert.match(html, /Asks and translates/);
-  assert.match(html, /Offers and executes/);
-  assert.match(html, /Run the glassbox/);
-  assert.match(html, /build server/i);
-  assert.match(html, /build client/i);
-  assert.match(html, /JSON-RPC 2\.0/);
+  assert.match(html, /<title>OpenMCP UI — Build and use MCP tools without code<\/title>/i);
+  assert.match(html, /Pick a server\. Call a tool\./);
+  assert.match(html, /Utility server/);
+  assert.match(html, /Web data server/);
+  assert.match(html, /Productivity server/);
+  assert.match(html, /Connect client/);
+  assert.match(html, /Create with AI/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
   assert.doesNotMatch(html, /mcp\.figma\.com\/mcp\/html-to-design\/capture\.js/i);
 });
 
 test("ships the live MCP routes, social card, and Netlify configuration", async () => {
-  const [mcpRoute, plannerRoute, netlifyConfig] = await Promise.all([
+  const [mcpRoute, generatorRoute, netlifyConfig] = await Promise.all([
     readFile(new URL("../app/api/mcp/route.ts", import.meta.url), "utf8"),
-    readFile(new URL("../app/api/plan/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/generate-tool/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../netlify.toml", import.meta.url), "utf8"),
   ]);
 
@@ -54,9 +51,12 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(mcpRoute, /tools\/list/);
   assert.match(mcpRoute, /tools\/call/);
   assert.match(mcpRoute, /2026-07-28/);
-  assert.match(plannerRoute, /api\.openai\.com/);
-  assert.match(plannerRoute, /api\.anthropic\.com/);
-  assert.match(plannerRoute, /openrouter\.ai/);
+  assert.match(mcpRoute, /presetTools/);
+  assert.match(mcpRoute, /word_count/);
+  assert.match(generatorRoute, /api\.openai\.com/);
+  assert.match(generatorRoute, /api\.anthropic\.com/);
+  assert.match(generatorRoute, /openrouter\.ai/);
+  assert.match(generatorRoute, /slugify/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));

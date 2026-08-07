@@ -21,22 +21,22 @@ export async function generateMetadata(): Promise<Metadata> {
   const imageUrl = new URL("/og.png", origin).toString();
   return {
     metadataBase: new URL(origin),
-    title: "MCP Glassbox — Model Context Protocol, made visible",
+    title: "OpenMCP UI — Build and use MCP tools without code",
     description:
-      "Watch an AI host discover, call, and receive tools through MCP. Inspect every packet, then generate a working client or server.",
+      "Choose an MCP server, connect a client, call its tools, or generate a functioning server from plain English.",
     icons: {
       icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
     },
     openGraph: {
-      title: "MCP Glassbox",
-      description: "Model Context Protocol, made visible.",
+      title: "OpenMCP UI",
+      description: "Pick a server. Connect a client. Call a tool.",
       type: "website",
-      images: [{ url: imageUrl, width: 1200, height: 630, alt: "MCP Glassbox protocol visualization" }],
+      images: [{ url: imageUrl, width: 1200, height: 630, alt: "OpenMCP UI server and client interface" }],
     },
     twitter: {
       card: "summary_large_image",
-      title: "MCP Glassbox",
-      description: "Model Context Protocol, made visible.",
+      title: "OpenMCP UI",
+      description: "Pick a server. Connect a client. Call a tool.",
       images: [imageUrl],
     },
   };
