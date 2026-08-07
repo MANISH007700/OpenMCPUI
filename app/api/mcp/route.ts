@@ -149,7 +149,7 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
   if (!normalizedArguments.length) normalizedArguments.push({ name: argument, type: "string", description: `Value passed to ${name}`, placeholder: "Enter a value", required: true });
   const description = (params.get("description") || "Handle a workshop input").slice(0, 240);
   const mutation = params.get("mutation") === "true";
-  const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template", "route_estimate"]);
+  const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template", "rainfall_lookup", "route_estimate"]);
   const requestedOperation = params.get("operation") || "echo";
   const operation = allowedOperations.has(requestedOperation) ? requestedOperation : "echo";
   return {
@@ -213,6 +213,31 @@ async function routeEstimate(originValue: string, destinationValue: string) {
   const distanceKm = Math.round((route.distance / 1000) * 10) / 10;
   const durationMinutes = Math.round(route.duration / 60);
   return { origin, destination, distanceKm, durationMinutes };
+}
+
+async function rainfallLookup(locationValue: string) {
+  const location = await resolvePoint(locationValue);
+  const url = new URL("https://api.open-meteo.com/v1/forecast");
+  url.searchParams.set("latitude", String(location.lat));
+  url.searchParams.set("longitude", String(location.lon));
+  url.searchParams.set("current", "precipitation,rain,showers");
+  url.searchParams.set("daily", "precipitation_sum,rain_sum,showers_sum");
+  url.searchParams.set("forecast_days", "1");
+  url.searchParams.set("timezone", "auto");
+  const response = await fetch(url, { cache: "no-store", headers: { Accept: "application/json" } });
+  const data = await response.json();
+  if (!response.ok || !data.current || !data.daily) throw new Error("The rainfall service could not return data for that place.");
+  return {
+    location,
+    currentPrecipitationMm: Number(data.current.precipitation || 0),
+    currentRainMm: Number(data.current.rain || 0),
+    currentShowersMm: Number(data.current.showers || 0),
+    todayPrecipitationMm: Number(data.daily.precipitation_sum?.[0] || 0),
+    todayRainMm: Number(data.daily.rain_sum?.[0] || 0),
+    todayShowersMm: Number(data.daily.showers_sum?.[0] || 0),
+    observedAt: data.current.time,
+    timezone: data.timezone,
+  };
 }
 
 function result(id: string | number | null, value: unknown, status = 200) {
@@ -280,6 +305,17 @@ function calculate(expression: string) {
 
 async function callTool(name: string, args: Record<string, unknown>, workshopTool?: WorkshopTool | null) {
   if (workshopTool && name === workshopTool.name) {
+    if (workshopTool.operation === "rainfall_lookup") {
+      const locationValue = String(args[workshopTool.argument] || "").trim();
+      if (!locationValue) throw new Error(`Provide ${workshopTool.argument}.`);
+      const rainfall = await rainfallLookup(locationValue);
+      const output = `${rainfall.location.label}: current precipitation is ${rainfall.currentPrecipitationMm} mm, and today’s forecast total is ${rainfall.todayPrecipitationMm} mm.`;
+      return {
+        resultType: "complete",
+        content: [{ type: "text", text: output }],
+        structuredContent: { workshop: true, tool: workshopTool.name, operation: workshopTool.operation, ...rainfall },
+      };
+    }
     if (workshopTool.operation === "route_estimate") {
       const origin = String(args[workshopTool.arguments[0]] || "");
       const destination = String(args[workshopTool.arguments[1]] || "");

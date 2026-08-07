@@ -157,6 +157,9 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .input-guide li span { overflow: hidden; color: #413b70; font: 10px var(--mono); text-overflow: ellipsis; }
 .input-guide li b { padding: 3px 5px; border-radius: 4px; color: #625b91; background: #e8e5fb; font: 8px var(--mono); }
 .input-guide li small { overflow: hidden; color: var(--faint); font-size: 9px; white-space: nowrap; text-overflow: ellipsis; }
+.input-guide.single { padding: 12px; }
+.input-guide.single ul { margin-top: 8px; }
+.input-guide.single li { padding: 9px 10px; }
 .intent-box { margin-top: 15px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: white; }
 .intent-box > label { display: block; color: var(--ink); font-size: 15px; font-weight: 750; }
 .intent-box textarea { width: 100%; min-height: 108px; margin-top: 9px; resize: vertical; border: 1px solid var(--line-dark); border-radius: 9px; outline: 0; background: #fbfcfa; color: var(--ink); padding: 13px; font-size: 14px; line-height: 1.5; }

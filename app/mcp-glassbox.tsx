@@ -142,6 +142,7 @@ function generatedServerCode(serverName: string, tool: GeneratedTool) {
     slugify: `const output = String(${first} ?? "").toLowerCase().trim()\n        .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");`,
     extract_numbers: `const output = (String(${first} ?? "").match(/-?\\d*\\.?\\d+/g) ?? []).join(", ");`,
     template: `let output = ${JSON.stringify(tool.template)}.replaceAll("{input}", String(${first} ?? ""));\n${tool.arguments.map((input) => `      output = output.replaceAll(${JSON.stringify(`{${input.name}}`)}, String(args[${JSON.stringify(input.name)}] ?? ""));`).join("\n")}`,
+    rainfall_lookup: `const location = String(${first} ?? "");\n      const geocoding = await fetch(\`https://geocoding-api.open-meteo.com/v1/search?count=1&name=\${encodeURIComponent(location)}\`).then(r => r.json());\n      const point = geocoding.results?.[0];\n      if (!point) throw new Error("Place not found");\n      const weather = await fetch(\`https://api.open-meteo.com/v1/forecast?latitude=\${point.latitude}&longitude=\${point.longitude}&current=precipitation&daily=precipitation_sum&forecast_days=1&timezone=auto\`).then(r => r.json());\n      const output = \`\${point.name}: current precipitation is \${weather.current.precipitation ?? 0} mm; today’s forecast total is \${weather.daily.precipitation_sum?.[0] ?? 0} mm.\`;`,
     route_estimate: `const output = JSON.stringify({ origin: args[${JSON.stringify(tool.arguments[0]?.name || "origin")}], destination: args[${JSON.stringify(tool.arguments[1]?.name || "destination")}], note: "Connect your routing-data adapter here." });`,
     calculate: `const output = String(${first} ?? ""); // Replace with your preferred safe math adapter.`,
     echo: `const output = JSON.stringify(args, null, 2);`,
@@ -574,9 +575,9 @@ export function McpGlassbox() {
           </div>
 
           {connectedServer ? (<>
-            {connectedServer.custom && connectedServer.inputs?.length && <div className="input-guide">
-              <div><strong>Inputs this tool understands</strong><small>Write naturally or use name: value</small></div>
-              <ul>{connectedServer.inputs.map((input) => <li key={input.name}><span>{input.name}</span><b>{input.type === "string" ? "text" : input.type === "boolean" ? "yes / no" : "number"}</b><small>{inputSample(input)}</small></li>)}</ul>
+            {connectedServer.custom && connectedServer.inputs?.length && <div className={`input-guide ${connectedServer.inputs.length === 1 ? "single" : ""}`}>
+              <div><strong>{connectedServer.inputs.length} {connectedServer.inputs.length === 1 ? "input" : "inputs"} this tool expects</strong><small>Plain English or name: value</small></div>
+              <ul>{connectedServer.inputs.map((input) => <li key={input.name}><span>{input.name}</span><b>{input.type === "string" ? "text" : input.type === "boolean" ? "yes / no" : "number"}</b><small>e.g. {inputSample(input)}</small></li>)}</ul>
             </div>}
             <div className="intent-box">
               <label htmlFor="client-request">What do you want done?</label>

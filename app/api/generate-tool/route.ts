@@ -10,6 +10,7 @@ const operations = new Set([
   "extract_numbers",
   "calculate",
   "template",
+  "rainfall_lookup",
   "route_estimate",
 ]);
 
@@ -59,6 +60,7 @@ function summary(operation: string) {
     extract_numbers: "Extracts every number found in the input.",
     calculate: "Safely evaluates a basic arithmetic expression.",
     template: "Places the input into a generated response template.",
+    rainfall_lookup: "Looks up current precipitation and today’s rainfall total for one place.",
     route_estimate: "Geocodes two places or coordinates and returns a real driving-route distance and estimated duration.",
   };
   return labels[operation] || labels.echo;
@@ -86,14 +88,14 @@ function requestedArguments(value: unknown) {
 }
 
 function operationArguments(operation: string, raw: Partial<GeneratedTool>, requested: GeneratedArgument[] = []) {
-  if (requested.length && (operation !== "route_estimate" || requested.length >= 2)) return requested;
+  if (requested.length) return requested;
   if (operation === "route_estimate") {
     return [
       normalizeArgument({ name: "origin", description: "Starting place or latitude,longitude", placeholder: "Mumbai" }),
       normalizeArgument({ name: "destination", description: "Destination place or latitude,longitude", placeholder: "Pune" }),
     ];
   }
-  if (requested.length) return requested;
+  if (operation === "rainfall_lookup") return [normalizeArgument({ name: "location", description: "City or place to check", placeholder: "Bengaluru" })];
   if (operation === "calculate") return [normalizeArgument({ name: "expression", description: "Arithmetic expression", placeholder: "(48 + 12) * 3" })];
   const supplied = Array.isArray(raw.arguments)
     ? raw.arguments
@@ -119,7 +121,10 @@ function sampleText(value: unknown, args: GeneratedArgument[], fallback: string)
 }
 
 function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string, requested: GeneratedArgument[] = []): GeneratedTool {
-  const operation = operations.has(String(raw.operation)) ? String(raw.operation) : "echo";
+  const modelOperation = operations.has(String(raw.operation)) ? String(raw.operation) : "echo";
+  const operation = modelOperation === "route_estimate" && requested.length === 1
+    ? /rain|rainfall|precipitation/i.test(intent) ? "rainfall_lookup" : "echo"
+    : modelOperation;
   const args = operationArguments(operation, raw, requested);
   const samples: Record<string, string> = {
     calculate: "(48 + 12) * 3",
@@ -130,6 +135,7 @@ function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string
     uppercase: "make this loud",
     lowercase: "MAKE THIS QUIET",
     template: "Manish",
+    rainfall_lookup: "location: Bengaluru",
     route_estimate: "19.0760,72.8777 → 18.5204,73.8567",
     echo: "Hello from my tool",
   };
@@ -144,15 +150,20 @@ function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string
     logicSummary: summary(operation),
     capabilityNote: operation === "route_estimate"
       ? "This uses live public map services for a current route estimate. Traffic-adjusted ETAs require a separate commercial traffic-data API key."
-      : undefined,
-    generationNote: raw.generationNote,
+      : operation === "rainfall_lookup"
+        ? "This uses live public weather data. Current precipitation is the preceding-hour amount; today’s total is a forecast."
+        : undefined,
+    generationNote: modelOperation === "route_estimate" && requested.length === 1
+      ? "The model suggested a two-place route tool, but your one-input design was kept exactly as requested."
+      : raw.generationNote,
   };
 }
 
 function infer(toolName: string, intent: string, requested: GeneratedArgument[] = []): GeneratedTool {
   const lower = intent.toLowerCase();
   let operation = "echo";
-  if (/traffic|driv(?:e|ing)|route|direction|travel time|two coordinates?/.test(lower)) operation = "route_estimate";
+  if (/rain|rainfall|precipitation/.test(lower)) operation = "rainfall_lookup";
+  else if (/traffic|driv(?:e|ing)|route|direction|travel time|two coordinates?/.test(lower)) operation = "route_estimate";
   else if (/upper|capital|loud/.test(lower)) operation = "uppercase";
   else if (/lower|small case|quiet/.test(lower)) operation = "lowercase";
   else if (/reverse|backward/.test(lower)) operation = "reverse";
@@ -185,7 +196,7 @@ function parseModelTool(text: string, toolName: string, intent: string, requeste
   }, toolName, intent, requested);
 }
 
-const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, arguments, operation, template, sampleInput. arguments is an array of objects with name, type, description, placeholder, and required. type must be string, number, or boolean. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template, route_estimate. Use route_estimate for routing, driving time, traffic, directions, or two-coordinate requests; it always receives origin and destination. Pick the closest useful operation. For template, include {input} exactly once. Do not add storage, shell commands, secrets, arbitrary network URLs, or executable code.`;
+const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, arguments, operation, template, sampleInput. arguments is an array of objects with name, type, description, placeholder, and required. type must be string, number, or boolean. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template, rainfall_lookup, route_estimate. Use rainfall_lookup for rain, rainfall, or precipitation requests; it receives one location. Use route_estimate only for routing, driving time, traffic, directions, or two-coordinate requests; it receives origin and destination. Never replace the user-provided input design. Pick the closest useful operation. For template, include {input} exactly once. Do not add storage, shell commands, secrets, arbitrary network URLs, or executable code.`;
 
 function pause(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));

@@ -65,6 +65,8 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(mcpRoute, /word_count/);
   assert.match(mcpRoute, /route_estimate/);
   assert.match(mcpRoute, /router\.project-osrm\.org/);
+  assert.match(mcpRoute, /rainfallLookup/);
+  assert.match(mcpRoute, /precipitation_sum/);
   assert.match(generatorRoute, /api\.openai\.com/);
   assert.match(generatorRoute, /api\.anthropic\.com/);
   assert.match(generatorRoute, /openrouter\.ai/);
@@ -76,6 +78,8 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(generatorRoute, /rejected the API key/);
   assert.match(generatorRoute, /sampleText/);
   assert.match(generatorRoute, /value !== "\[object Object\]"/);
+  assert.match(generatorRoute, /rainfall_lookup/);
+  assert.match(generatorRoute, /modelOperation === "route_estimate" && requested\.length === 1/);
   assert.match(routerRoute, /chooseTool/);
   assert.match(routerRoute, /extractArguments/);
   assert.match(routerRoute, /The client read your request/);
@@ -96,7 +100,7 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(componentSource, /github\.com\/MANISH007700/);
   assert.match(componentSource, /What information does it need/);
   assert.match(componentSource, /View generated MCP code/);
-  assert.match(componentSource, /Inputs this tool understands/);
+  assert.match(componentSource, /input" : "inputs"} this tool expects/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));
@@ -127,4 +131,27 @@ test("generated custom inputs keep their types and readable examples", async () 
     { name: "city", type: "string", required: true },
     { name: "rainfall_mm", type: "number", required: true },
   ]);
+});
+
+test("a one-input rain server keeps exactly that input", async () => {
+  const response = await callApp("/api/generate-tool", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "text/event-stream" },
+    body: JSON.stringify({
+      toolName: "rain_server",
+      intent: "Show millimeters of rainfall in an area",
+      provider: "demo",
+      inputs: [
+        { name: "area", type: "string", placeholder: "Bengaluru", required: true, description: "Area to check" },
+      ],
+    }),
+  });
+  const stream = await response.text();
+  const resultBlock = stream.split(/\r?\n\r?\n/).find((block) => block.startsWith("event: result"));
+  assert.ok(resultBlock);
+  const data = JSON.parse(resultBlock.split(/\r?\n/).find((line) => line.startsWith("data: ")).slice(6));
+  assert.equal(data.tool.operation, "rainfall_lookup");
+  assert.deepEqual(data.tool.arguments.map(({ name }) => name), ["area"]);
+  assert.equal(data.tool.sampleInput, "area: Bengaluru");
+  assert.doesNotMatch(JSON.stringify(data.tool), /origin|destination/);
 });
