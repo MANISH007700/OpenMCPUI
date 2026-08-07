@@ -226,7 +226,6 @@ async function streamOpenAiCompatible(
       model,
       messages: [{ role: "system", content: contract }, { role: "user", content: userPrompt }],
       stream: true,
-      temperature: 0,
       ...(isRouter ? { max_tokens: 500, reasoning: { effort: "none", exclude: true } } : { max_completion_tokens: 500 }),
     }),
   });
