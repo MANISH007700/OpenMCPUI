@@ -120,6 +120,27 @@ function extractArguments(prompt: string, tool: Tool) {
     args.body = prompt;
   }
 
+  const propertyNames = Object.keys(properties);
+  if (!Object.keys(args).length && propertyNames.length >= 2) {
+    const coordinatePairs = Array.from(prompt.matchAll(/-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?/g), (match) => match[0]);
+    const fromTo = prompt.match(/\bfrom\s+(.+?)\s+to\s+(.+?)(?:[?.!]|$)/i);
+    const between = prompt.match(/\bbetween\s+(.+?)\s+and\s+(.+?)(?:[?.!]|$)/i);
+    const arrowParts = prompt.replace(/[“”"]/g, "").split(/\s*(?:→|->)\s*/);
+    const values = coordinatePairs.length >= 2
+      ? coordinatePairs
+      : fromTo
+        ? [fromTo[1], fromTo[2]]
+        : between
+          ? [between[1], between[2]]
+          : arrowParts.length >= 2
+            ? [arrowParts[0].replace(/^.*?with\s+/i, ""), arrowParts[1]]
+            : [];
+    if (values.length >= 2) {
+      args[propertyNames[0]] = values[0].trim();
+      args[propertyNames[1]] = values[1].trim();
+    }
+  }
+
   for (const [name, schema] of Object.entries(properties)) {
     if (args[name] === undefined) args[name] = schema.default ?? (quoted(prompt) || afterCommand(prompt));
     if (schema.enum?.length && !schema.enum.includes(String(args[name]))) args[name] = schema.default ?? schema.enum[0];

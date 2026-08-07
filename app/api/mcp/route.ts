@@ -109,6 +109,7 @@ type WorkshopTool = {
   title: string;
   description: string;
   argument: string;
+  arguments: string[];
   operation: string;
   template: string;
   inputSchema: {
@@ -126,22 +127,38 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
   const rawArgument = params.get("argument") || "input";
   const name = /^[a-zA-Z0-9_-]{1,64}$/.test(rawName) ? rawName : "my_tool";
   const argument = /^[a-zA-Z0-9_]{1,48}$/.test(rawArgument) ? rawArgument : "input";
+  let argumentDefinitions: { name: string; description?: string }[] = [];
+  try {
+    const parsed = JSON.parse(params.get("arguments") || "[]");
+    if (Array.isArray(parsed)) argumentDefinitions = parsed;
+  } catch {
+    argumentDefinitions = [];
+  }
+  const normalizedArguments = argumentDefinitions
+    .map((item) => ({
+      name: /^[a-zA-Z0-9_]{1,48}$/.test(String(item?.name || "")) ? String(item.name) : "",
+      description: String(item?.description || "Tool input").slice(0, 120),
+    }))
+    .filter((item, index, values) => item.name && values.findIndex((candidate) => candidate.name === item.name) === index)
+    .slice(0, 4);
+  if (!normalizedArguments.length) normalizedArguments.push({ name: argument, description: `Value passed to ${name}` });
   const description = (params.get("description") || "Handle a workshop input").slice(0, 240);
   const mutation = params.get("mutation") === "true";
-  const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template"]);
+  const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template", "route_estimate"]);
   const requestedOperation = params.get("operation") || "echo";
   const operation = allowedOperations.has(requestedOperation) ? requestedOperation : "echo";
   return {
     name,
     title: name.replaceAll("_", " "),
     description,
-    argument,
+    argument: normalizedArguments[0].name,
+    arguments: normalizedArguments.map((item) => item.name),
     operation,
     template: (params.get("template") || "{input}").slice(0, 220),
     inputSchema: {
       type: "object",
-      properties: { [argument]: { type: "string", description: `Value passed to ${name}` } },
-      required: [argument],
+      properties: Object.fromEntries(normalizedArguments.map((item) => [item.name, { type: "string", description: item.description }])),
+      required: normalizedArguments.map((item) => item.name),
     },
     annotations: { readOnlyHint: !mutation, destructiveHint: false },
   };
@@ -154,6 +171,40 @@ const cities: Record<string, { lat: number; lon: number; label: string }> = {
   london: { lat: 51.5072, lon: -0.1276, label: "London" },
   "new york": { lat: 40.7128, lon: -74.006, label: "New York" },
 };
+
+async function resolvePoint(value: string) {
+  const coordinateMatch = value.trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (coordinateMatch) {
+    const lat = Number(coordinateMatch[1]);
+    const lon = Number(coordinateMatch[2]);
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return { lat, lon, label: `${lat}, ${lon}` };
+  }
+  const known = cities[value.toLowerCase().trim()];
+  if (known) return known;
+  const url = new URL("https://geocoding-api.open-meteo.com/v1/search");
+  url.searchParams.set("name", value);
+  url.searchParams.set("count", "1");
+  url.searchParams.set("language", "en");
+  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  const data = await response.json();
+  const match = data.results?.[0];
+  if (!response.ok || !match) throw new Error(`Could not find “${value}”. Use a place name or latitude,longitude.`);
+  return { lat: match.latitude, lon: match.longitude, label: [match.name, match.country].filter(Boolean).join(", ") };
+}
+
+async function routeEstimate(originValue: string, destinationValue: string) {
+  const [origin, destination] = await Promise.all([resolvePoint(originValue), resolvePoint(destinationValue)]);
+  const routeUrl = new URL(`https://router.project-osrm.org/route/v1/driving/${origin.lon},${origin.lat};${destination.lon},${destination.lat}`);
+  routeUrl.searchParams.set("overview", "false");
+  routeUrl.searchParams.set("steps", "false");
+  const response = await fetch(routeUrl, { headers: { Accept: "application/json", "User-Agent": "OpenMCP-UI/1.0" } });
+  const data = await response.json();
+  const route = data.routes?.[0];
+  if (!response.ok || !route) throw new Error("The public routing service could not find a driving route.");
+  const distanceKm = Math.round((route.distance / 1000) * 10) / 10;
+  const durationMinutes = Math.round(route.duration / 60);
+  return { origin, destination, distanceKm, durationMinutes };
+}
 
 function result(id: string | number | null, value: unknown, status = 200) {
   return NextResponse.json(
@@ -220,6 +271,18 @@ function calculate(expression: string) {
 
 async function callTool(name: string, args: Record<string, unknown>, workshopTool?: WorkshopTool | null) {
   if (workshopTool && name === workshopTool.name) {
+    if (workshopTool.operation === "route_estimate") {
+      const origin = String(args[workshopTool.arguments[0]] || "");
+      const destination = String(args[workshopTool.arguments[1]] || "");
+      if (!origin || !destination) throw new Error("Provide both origin and destination.");
+      const route = await routeEstimate(origin, destination);
+      const output = `${route.origin.label} to ${route.destination.label} is about ${route.distanceKm} km and ${route.durationMinutes} minutes by car. This is a current route estimate, not a traffic-adjusted ETA.`;
+      return {
+        resultType: "complete",
+        content: [{ type: "text", text: output }],
+        structuredContent: { workshop: true, tool: workshopTool.name, operation: workshopTool.operation, ...route, trafficAdjusted: false },
+      };
+    }
     const value = String(args[workshopTool.argument] || "");
     let output: string;
     if (workshopTool.operation === "uppercase") output = value.toUpperCase();

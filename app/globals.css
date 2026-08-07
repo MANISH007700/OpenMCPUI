@@ -124,15 +124,15 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .tool-list-title { display: flex; justify-content: space-between; align-items: center; padding: 3px 1px 7px; }
 .tool-list-title span { font-size: 14px; font-weight: 700; }
 .tool-list-title small { color: var(--faint); font-size: 11px; }
-.tool-list > div { min-height: 80px; display: grid; grid-template-columns: 38px 1fr auto; align-items: center; gap: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 11px; background: white; text-align: left; transition: .2s ease; }
-.tool-list > div.selected { border-color: #82cfb4; background: #f5fff9; box-shadow: 0 10px 28px rgba(32,173,129,.11); transform: translateX(3px); }
-.tool-list > div > span { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px; color: var(--green); background: var(--green-soft); }
-.tool-list > div div { min-width: 0; }
+.tool-list > .tool-row { min-height: 80px; display: grid; grid-template-columns: 38px 1fr auto; align-items: center; gap: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 11px; background: white; text-align: left; transition: .2s ease; }
+.tool-list > .tool-row.selected { border-color: #82cfb4; background: #f5fff9; box-shadow: 0 10px 28px rgba(32,173,129,.11); transform: translateX(3px); }
+.tool-list > .tool-row > span { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 9px; color: var(--green); background: var(--green-soft); }
+.tool-list > .tool-row div { min-width: 0; }
 .tool-list strong, .tool-list small { display: block; }
 .tool-list strong { font-size: 14px; text-transform: capitalize; }
 .tool-list small { margin-top: 5px; max-width: 520px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .tool-list code { color: var(--faint); font: 9px var(--mono); }
-.tool-list > div.selected code { color: #0e795a; }
+.tool-list > .tool-row.selected code { color: #0e795a; }
 .remove-server { align-self: flex-start; margin-top: auto; border: 0; background: none; color: var(--danger); padding: 11px 0 0; font-size: 11px; cursor: pointer; }
 
 .client-card { min-height: 88px; margin-top: 19px; display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: white; }
@@ -205,6 +205,25 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .provider-fields > div small { margin-top: 5px; color: #655e8f; font-size: 10px; line-height: 1.4; }
 .provider-fields label { margin: 0; }
 .provider-fields input { background: white; }
+.provider-fields label > button { margin-top: 6px; border: 0; background: none; color: var(--violet); padding: 0; font-size: 10px; cursor: pointer; }
+.generation-stream { margin-top: 16px; padding: 16px; border: 1px solid #b8b2e8; border-radius: 12px; background: #faf9ff; }
+.generation-stream.error { border-color: #e6b8bf; background: #fff7f8; }
+.generation-stream > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.generation-stream > div:first-child strong { font-size: 14px; }
+.generation-stream > div:first-child > span { display: flex; align-items: center; gap: 6px; color: var(--violet); font: 9px var(--mono); }
+.generation-stream > div:first-child > span i { width: 7px; height: 7px; border-radius: 50%; background: var(--violet); animation: stream-pulse 1s ease-in-out infinite; }
+.generation-stream ol { margin: 13px 0 0; padding: 0; display: grid; gap: 8px; list-style: none; }
+.generation-stream li { display: grid; grid-template-columns: 22px 1fr; align-items: start; gap: 8px; }
+.generation-stream li > span { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--green-soft); color: var(--green); font: 9px var(--mono); }
+.generation-stream li p { margin: 3px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.token-preview { margin-top: 13px; padding: 11px; border: 1px solid #ddd9f7; border-radius: 9px; background: white; }
+.token-preview > span { color: var(--violet); font: 8px var(--mono); letter-spacing: .08em; }
+.token-preview pre { max-height: 112px; margin: 7px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #4e496b; font: 10px/1.5 var(--mono); }
+.generation-error { margin: 12px 0 0; color: var(--danger); font-size: 12px; line-height: 1.5; }
+.tool-note, .capability-note { margin: 0 0 13px; padding: 11px; border-radius: 8px; font-size: 11px; line-height: 1.5; }
+.tool-note { color: #655e8f; background: #f4f2fe; }
+.capability-note { color: #76521e; background: var(--amber-soft); }
+.capability-note strong { margin-right: 6px; color: #9a6114; }
 .generate-button { margin-top: 18px; padding: 15px; font-size: 14px; }
 .generated-card { margin-top: 18px; padding: 17px; border: 1px solid #a8d9c7; border-radius: 12px; background: var(--green-soft); }
 .generated-card > div { display: flex; align-items: center; gap: 12px; }
@@ -225,6 +244,11 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .story-rows li { display: grid; grid-template-columns: 36px 1fr; align-items: start; gap: 13px; padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: #fafbf8; }
 .story-rows li span { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: var(--green-soft); color: #0e795a; font: 11px var(--mono); }
 .story-rows li p { margin: 7px 0 0; color: #404744; font-size: 14px; line-height: 1.55; }
+
+@keyframes stream-pulse {
+  0%, 100% { opacity: .35; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
 
 @media (max-width: 1180px) {
   .minimal-workspace { grid-template-columns: 270px minmax(400px, 1fr); }
@@ -262,7 +286,7 @@ button, summary { -webkit-tap-highlight-color: transparent; }
   .create-button { padding: 9px 11px; font-size: 12px; }
   .minimal-hero h1 { font-size: 43px; }
   .server-list, .server-detail, .client-panel-minimal { padding: 19px; }
-  .tool-list > div { grid-template-columns: 36px 1fr; }
+  .tool-list > .tool-row { grid-template-columns: 36px 1fr; }
   .tool-list code { display: none; }
   .create-modal, .story-modal { padding: 26px 20px; }
   .create-modal h2, .story-modal h2 { font-size: 30px; }

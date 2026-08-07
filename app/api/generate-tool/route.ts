@@ -10,21 +10,34 @@ const operations = new Set([
   "extract_numbers",
   "calculate",
   "template",
+  "route_estimate",
 ]);
 
+type GeneratedArgument = { name: string; description: string };
 type GeneratedTool = {
   name: string;
   description: string;
   argument: string;
+  arguments: GeneratedArgument[];
   operation: string;
   template: string;
   sampleInput: string;
   logicSummary: string;
+  capabilityNote?: string;
+  generationNote?: string;
 };
 
-function safeName(value: unknown) {
-  const name = String(value || "generated_tool").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  return name || "generated_tool";
+type RequestBody = {
+  toolName?: unknown;
+  intent?: unknown;
+  provider?: unknown;
+  apiKey?: unknown;
+  model?: unknown;
+};
+
+function safeName(value: unknown, fallback = "generated_tool", max = 64) {
+  const name = String(value || fallback).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, max);
+  return name || fallback;
 }
 
 function summary(operation: string) {
@@ -38,17 +51,35 @@ function summary(operation: string) {
     extract_numbers: "Extracts every number found in the input.",
     calculate: "Safely evaluates a basic arithmetic expression.",
     template: "Places the input into a generated response template.",
+    route_estimate: "Geocodes two places or coordinates and returns a real driving-route distance and estimated duration.",
   };
   return labels[operation] || labels.echo;
 }
 
+function operationArguments(operation: string, raw: Partial<GeneratedTool>) {
+  if (operation === "route_estimate") {
+    return [
+      { name: "origin", description: "Starting place or latitude,longitude" },
+      { name: "destination", description: "Destination place or latitude,longitude" },
+    ];
+  }
+  if (operation === "calculate") return [{ name: "expression", description: "Arithmetic expression" }];
+  const supplied = Array.isArray(raw.arguments)
+    ? raw.arguments
+      .map((item) => ({
+        name: safeName(item?.name, "input", 48),
+        description: String(item?.description || "Tool input").slice(0, 120),
+      }))
+      .filter((item, index, values) => values.findIndex((candidate) => candidate.name === item.name) === index)
+      .slice(0, 4)
+    : [];
+  if (supplied.length) return supplied;
+  return [{ name: safeName(raw.argument, "text", 48), description: "Value passed to the tool" }];
+}
+
 function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string): GeneratedTool {
   const operation = operations.has(String(raw.operation)) ? String(raw.operation) : "echo";
-  const argument = /^[a-zA-Z0-9_]{1,48}$/.test(String(raw.argument || ""))
-    ? String(raw.argument)
-    : operation === "calculate"
-      ? "expression"
-      : "text";
+  const args = operationArguments(operation, raw);
   const samples: Record<string, string> = {
     calculate: "(48 + 12) * 3",
     slugify: "My first MCP tool",
@@ -58,23 +89,30 @@ function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string
     uppercase: "make this loud",
     lowercase: "MAKE THIS QUIET",
     template: "Manish",
+    route_estimate: "19.0760,72.8777 → 18.5204,73.8567",
     echo: "Hello from my tool",
   };
   return {
     name: safeName(raw.name || toolName),
     description: String(raw.description || intent || "A generated MCP tool").slice(0, 220),
-    argument,
+    argument: args[0].name,
+    arguments: args,
     operation,
     template: String(raw.template || (operation === "template" ? "Hello, {input}!" : "{input}")).slice(0, 220),
     sampleInput: String(raw.sampleInput || samples[operation] || samples.echo).slice(0, 180),
     logicSummary: summary(operation),
+    capabilityNote: operation === "route_estimate"
+      ? "This uses live public map services for a current route estimate. Traffic-adjusted ETAs require a separate commercial traffic-data API key."
+      : undefined,
+    generationNote: raw.generationNote,
   };
 }
 
 function infer(toolName: string, intent: string): GeneratedTool {
   const lower = intent.toLowerCase();
   let operation = "echo";
-  if (/upper|capital|loud/.test(lower)) operation = "uppercase";
+  if (/traffic|driv(?:e|ing)|route|direction|travel time|two coordinates?/.test(lower)) operation = "route_estimate";
+  else if (/upper|capital|loud/.test(lower)) operation = "uppercase";
   else if (/lower|small case|quiet/.test(lower)) operation = "lowercase";
   else if (/reverse|backward/.test(lower)) operation = "reverse";
   else if (/word.*count|count.*word/.test(lower)) operation = "word_count";
@@ -86,55 +124,235 @@ function infer(toolName: string, intent: string): GeneratedTool {
 }
 
 function parseModelTool(text: string, toolName: string, intent: string) {
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) throw new Error("The model did not return a tool definition.");
-  return normalize(JSON.parse(match[0]), toolName, intent);
+  const candidates = [
+    ...Array.from(text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi), (match) => match[1]),
+    ...Array.from(text.matchAll(/\{[\s\S]*?\}(?=\s*$|\s*```)/g), (match) => match[0]),
+  ];
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      return normalize(JSON.parse(candidate), toolName, intent);
+    } catch {
+      // Try the next JSON-looking block.
+    }
+  }
+  return normalize({
+    ...infer(toolName, intent),
+    generationNote: "The model replied, but its format needed a safe automatic repair before the tool could run.",
+  }, toolName, intent);
 }
 
-const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, argument, operation, template, sampleInput. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template. Pick the closest useful operation. For template, include {input} exactly once. Do not add network calls, storage, shell commands, secrets, or executable code.`;
+const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, arguments, operation, template, sampleInput. arguments is an array of objects with name and description. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template, route_estimate. Use route_estimate for routing, driving time, traffic, directions, or two-coordinate requests; it always receives origin and destination. Pick the closest useful operation. For template, include {input} exactly once. Do not add storage, shell commands, secrets, arbitrary network URLs, or executable code.`;
+
+function pause(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function providerError(provider: string, status: number, message: string) {
+  if (status === 401) return `${provider} rejected the API key. Check that it is active and try again.`;
+  if (status === 402) return `${provider} says this account has insufficient credits.`;
+  if (status === 403) return `${provider} blocked this request or the key lacks permission.`;
+  if (status === 404) return `${provider} could not find that model ID.`;
+  if (status === 408 || status === 504) return `${provider} timed out before generation completed.`;
+  if (status === 429) return `${provider} rate-limited the request. Wait briefly and try again.`;
+  if (status === 502 || status === 503) return `${provider} or the selected model is temporarily unavailable.`;
+  return message || `${provider} returned an error (${status}).`;
+}
+
+async function errorMessage(response: Response, provider: string) {
+  try {
+    const data = await response.json();
+    return providerError(provider, response.status, data.error?.message || data.message || "");
+  } catch {
+    return providerError(provider, response.status, "");
+  }
+}
+
+async function consumeSse(response: Response, onPayload: (payload: Record<string, unknown>) => void) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("The provider returned no stream.");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleBlock = (block: string) => {
+    const data = block.split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") return;
+    try {
+      onPayload(JSON.parse(data));
+    } catch {
+      // Ignore provider keep-alives and non-JSON comments.
+    }
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() || "";
+    for (const block of blocks) handleBlock(block);
+    if (done) break;
+  }
+  if (buffer.trim()) handleBlock(buffer);
+}
+
+async function streamOpenAiCompatible(
+  endpoint: string,
+  provider: "OpenAI" | "OpenRouter",
+  model: string,
+  apiKey: string,
+  userPrompt: string,
+  signal: AbortSignal,
+  onToken: (token: string) => void,
+) {
+  const isRouter = provider === "OpenRouter";
+  if (isRouter) {
+    const modelPath = model.split("/").map(encodeURIComponent).join("/");
+    const modelResponse = await fetch(`https://openrouter.ai/api/v1/model/${modelPath}`, { signal });
+    if (!modelResponse.ok) throw new Error(providerError(provider, modelResponse.status, ""));
+  }
+  const response = await fetch(endpoint, {
+    method: "POST",
+    signal,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      ...(isRouter ? { "HTTP-Referer": "https://openmcpui.netlify.app", "X-Title": "OpenMCP UI" } : {}),
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "system", content: contract }, { role: "user", content: userPrompt }],
+      stream: true,
+      temperature: 0,
+      ...(isRouter ? { max_tokens: 500, reasoning: { effort: "none", exclude: true } } : { max_completion_tokens: 500 }),
+    }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, provider));
+  let text = "";
+  await consumeSse(response, (payload) => {
+    const error = payload.error as { message?: string; code?: number } | undefined;
+    if (error) throw new Error(providerError(provider, Number(error.code || 500), error.message || ""));
+    const choices = payload.choices as { delta?: { content?: string } }[] | undefined;
+    const token = choices?.[0]?.delta?.content || "";
+    if (token) {
+      text += token;
+      onToken(token);
+    }
+  });
+  return text;
+}
+
+async function streamAnthropic(
+  model: string,
+  apiKey: string,
+  userPrompt: string,
+  signal: AbortSignal,
+  onToken: (token: string) => void,
+) {
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    signal,
+    headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+    body: JSON.stringify({ model, max_tokens: 500, stream: true, system: contract, messages: [{ role: "user", content: userPrompt }] }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, "Anthropic"));
+  let text = "";
+  await consumeSse(response, (payload) => {
+    const error = payload.error as { message?: string } | undefined;
+    if (error) throw new Error(error.message || "Anthropic stopped the stream.");
+    const delta = payload.delta as { type?: string; text?: string } | undefined;
+    if (delta?.type === "text_delta" && delta.text) {
+      text += delta.text;
+      onToken(delta.text);
+    }
+  });
+  return text;
+}
 
 export async function POST(request: Request) {
+  let body: RequestBody;
   try {
-    const body = await request.json();
-    const toolName = safeName(body.toolName);
-    const intent = String(body.intent || "").slice(0, 1200);
-    if (!intent) return NextResponse.json({ error: "Describe what the tool should do." }, { status: 400 });
-
-    if (!body.provider || body.provider === "demo") {
-      return NextResponse.json({ tool: infer(toolName, intent) }, { headers: { "Cache-Control": "no-store" } });
-    }
-    if (!body.apiKey || !body.model) {
-      return NextResponse.json({ error: "Model ID and API key are required for this provider." }, { status: 400 });
-    }
-
-    const userPrompt = `Tool name: ${toolName}\nWhat it should do: ${intent}`;
-    let text = "";
-    if (body.provider === "anthropic") {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "x-api-key": body.apiKey, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
-        body: JSON.stringify({ model: body.model, max_tokens: 350, system: contract, messages: [{ role: "user", content: userPrompt }] }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error?.message || `Anthropic returned ${response.status}`);
-      text = (data.content || []).filter((part: { type: string }) => part.type === "text").map((part: { text: string }) => part.text).join("");
-    } else {
-      const endpoint = body.provider === "openrouter"
-        ? "https://openrouter.ai/api/v1/chat/completions"
-        : "https://api.openai.com/v1/chat/completions";
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${body.apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: body.model, messages: [{ role: "system", content: contract }, { role: "user", content: userPrompt }], max_completion_tokens: 350 }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error?.message || `${body.provider} returned ${response.status}`);
-      text = data.choices?.[0]?.message?.content || "";
-    }
-
-    return NextResponse.json({ tool: parseModelTool(text, toolName, intent) }, { headers: { "Cache-Control": "no-store" } });
-  } catch (caught) {
-    const message = caught instanceof Error ? caught.message : "Tool generation failed";
-    return NextResponse.json({ error: message }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid generation request." }, { status: 400 });
   }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      const toolName = safeName(body.toolName);
+      const intent = String(body.intent || "").slice(0, 1200);
+      const provider = String(body.provider || "demo");
+      const model = String(body.model || "").trim();
+      const apiKey = String(body.apiKey || "").trim();
+      const abortController = new AbortController();
+      const timeout = setTimeout(() => abortController.abort(), 50_000);
+
+      try {
+        if (!intent) throw new Error("Describe what the tool should do.");
+        send("status", { message: "Request received. Your key stays inside this one request." });
+
+        if (provider === "demo") {
+          await pause(250);
+          send("status", { message: "Reading the tool description…" });
+          await pause(350);
+          send("status", { message: "Matching it to safe runnable logic…" });
+          await pause(350);
+          const tool = infer(toolName, intent);
+          send("status", { message: "Validating the inputs and output…" });
+          await pause(250);
+          send("result", { tool });
+          return;
+        }
+
+        if (!apiKey || !model) throw new Error("Model ID and API key are required for this provider.");
+        const label = provider === "openrouter" ? "OpenRouter" : provider === "anthropic" ? "Anthropic" : "OpenAI";
+        send("status", { message: provider === "openrouter" ? `Checking OpenRouter model “${model}”…` : `Connecting to ${label}…` });
+        const userPrompt = `Tool name: ${toolName}\nWhat it should do: ${intent}`;
+        const onToken = (text: string) => send("token", { text });
+        let text = "";
+        if (provider === "anthropic") {
+          send("status", { message: "Model connected. Streaming its definition now…" });
+          text = await streamAnthropic(model, apiKey, userPrompt, abortController.signal, onToken);
+        } else {
+          text = await streamOpenAiCompatible(
+            provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.openai.com/v1/chat/completions",
+            provider === "openrouter" ? "OpenRouter" : "OpenAI",
+            model,
+            apiKey,
+            userPrompt,
+            abortController.signal,
+            onToken,
+          );
+        }
+        if (!text.trim()) throw new Error(`${label} returned an empty response.`);
+        send("status", { message: "Model response received. Validating the safe tool definition…" });
+        const tool = parseModelTool(text, toolName, intent);
+        send("status", { message: "Safe runnable tool ready." });
+        send("result", { tool });
+      } catch (caught) {
+        const message = caught instanceof Error
+          ? caught.name === "AbortError" ? "Generation took too long and was stopped after 50 seconds. Try a faster model such as openrouter/free." : caught.message
+          : "Tool generation failed";
+        send("error", { message });
+      } finally {
+        clearTimeout(timeout);
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-store, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

@@ -36,10 +36,13 @@ type GeneratedTool = {
   name: string;
   description: string;
   argument: string;
+  arguments: { name: string; description: string }[];
   operation: string;
   template: string;
   sampleInput: string;
   logicSummary: string;
+  capabilityNote?: string;
+  generationNote?: string;
 };
 type RouteDecision = {
   toolName: string;
@@ -95,6 +98,7 @@ function customEndpoint(serverName: string, tool: GeneratedTool) {
     server: serverName,
     tool: tool.name,
     argument: tool.argument,
+    arguments: JSON.stringify(tool.arguments || [{ name: tool.argument, description: "Tool input" }]),
     description: tool.description,
     operation: tool.operation,
     template: tool.template,
@@ -132,6 +136,9 @@ export function McpGlassbox() {
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [generated, setGenerated] = useState<GeneratedTool | null>(null);
+  const [generationSteps, setGenerationSteps] = useState<string[]>([]);
+  const [generationPreview, setGenerationPreview] = useState("");
+  const [generationError, setGenerationError] = useState("");
 
   const selectedServer = servers.find((server) => server.id === selectedServerId) || servers[0];
   const connectedServer = servers.find((server) => server.id === connectedServerId) || null;
@@ -240,20 +247,61 @@ export function McpGlassbox() {
     if (!serverName.trim() || !toolName.trim() || !toolIntent.trim() || busy) return;
     setBusy(true);
     setGenerated(null);
-    setMessage("Generating runnable logic…");
+    setGenerationSteps([]);
+    setGenerationPreview("");
+    setGenerationError("");
+    setMessage("Starting the live generation stream…");
     try {
       const response = await fetch("/api/generate-tool", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({ serverName, serverDescription, toolName, intent: toolIntent, provider, model, apiKey }),
       });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "Could not generate the tool");
-      setGenerated(body.tool);
+      if (!response.ok || !response.body) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Could not start the generation stream");
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let completedTool: GeneratedTool | null = null;
+      let streamedError = "";
+      const handleBlock = (block: string) => {
+        const event = block.split(/\r?\n/).find((line) => line.startsWith("event:"))?.slice(6).trim() || "message";
+        const raw = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (event === "status" && data.message) {
+          setGenerationSteps((current) => current[current.length - 1] === data.message ? current : [...current, data.message]);
+          setMessage(data.message);
+        } else if (event === "token" && data.text) {
+          setGenerationPreview((current) => `${current}${data.text}`.slice(-2400));
+        } else if (event === "result" && data.tool) {
+          completedTool = data.tool;
+          setGenerated(data.tool);
+        } else if (event === "error") {
+          streamedError = data.message || "Generation failed";
+          setGenerationError(streamedError);
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || "";
+        for (const block of blocks) handleBlock(block);
+        if (done) break;
+      }
+      if (buffer.trim()) handleBlock(buffer);
+      if (streamedError) throw new Error(streamedError);
+      if (!completedTool) throw new Error("The stream ended before a tool was created.");
       setMessage("Runnable tool generated");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not generate the tool");
+      const text = error instanceof Error ? error.message : "Could not generate the tool";
+      setGenerationError(text);
+      setMessage(text);
     } finally {
+      if (provider !== "demo") setApiKey("");
       setBusy(false);
     }
   };
@@ -351,7 +399,7 @@ export function McpGlassbox() {
             <div className="tool-list">
               <div className="tool-list-title"><span>Tools the client can choose</span><small>You do not need to click one</small></div>
               {tools.map((tool) => (
-                <div key={tool.name} className={selectedToolName === tool.name ? "selected" : ""}>
+                <div key={tool.name} className={`tool-row ${selectedToolName === tool.name ? "selected" : ""}`}>
                   <span>{selectedToolName === tool.name ? "✓" : tool.annotations?.readOnlyHint === false ? "!" : "↗"}</span>
                   <div><strong>{tool.title || tool.name.replaceAll("_", " ")}</strong><small>{tool.description}</small></div>
                   <code>{selectedToolName === tool.name ? "chosen automatically" : "available"}</code>
@@ -417,19 +465,28 @@ export function McpGlassbox() {
               <p>Built-in works immediately. Or use your preferred AI provider.</p>
               <div>
                 {providerOptions.map((option) => (
-                  <button type="button" key={option.id} className={provider === option.id ? "selected" : ""} onClick={() => { setProvider(option.id); setGenerated(null); }}>
+                  <button type="button" key={option.id} disabled={busy} className={provider === option.id ? "selected" : ""} onClick={() => { setProvider(option.id); if (option.id === "openrouter" && !model) setModel("openrouter/free"); setGenerated(null); setGenerationSteps([]); setGenerationPreview(""); setGenerationError(""); }}>
                     <span>{option.badge || "AI provider"}</span><strong>{option.name}</strong><small>{option.detail}</small><i>{provider === option.id ? "✓" : ""}</i>
                   </button>
                 ))}
               </div>
             </fieldset>
 
-            {provider !== "demo" && <div className="provider-fields"><div><strong>Connect {providerOptions.find((option) => option.id === provider)?.name}</strong><small>Your key is used only for this generation request.</small></div><label>Model ID<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Enter the exact model ID" /></label><label>API key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Paste your API key" /></label></div>}
+            {provider !== "demo" && <div className="provider-fields"><div><strong>Connect {providerOptions.find((option) => option.id === provider)?.name}</strong><small>Your key is used once, then cleared from this form.</small></div><label>Model ID<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Enter the exact model ID" />{provider === "openrouter" && <button type="button" onClick={() => setModel("openrouter/free")}>Use OpenRouter&apos;s free router</button>}</label><label>API key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Paste your API key" /></label></div>}
 
-            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy}>{busy ? "Generating logic…" : `✦ Generate with ${providerOptions.find((option) => option.id === provider)?.name}`}</button> : (
+            {(busy || generationSteps.length > 0 || generationError) && <div className={`generation-stream ${generationError ? "error" : ""}`}>
+              <div><strong>{generationError ? "Generation stopped" : busy ? "Generating live" : "Generation complete"}</strong>{busy && <span><i /> STREAMING</span>}</div>
+              <ol>{generationSteps.map((step, index) => <li key={`${step}-${index}`}><span>{index === generationSteps.length - 1 && busy ? "…" : "✓"}</span><p>{step}</p></li>)}</ol>
+              {generationPreview && <div className="token-preview"><span>LIVE MODEL OUTPUT</span><pre>{generationPreview}</pre></div>}
+              {generationError && <p className="generation-error">{generationError}</p>}
+            </div>}
+
+            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy}>{busy ? "Streaming generation…" : generationError ? "Try generation again →" : `✦ Generate with ${providerOptions.find((option) => option.id === provider)?.name}`}</button> : (
               <div className="generated-card">
                 <div><span>✓</span><p><strong>{generated.name} is ready to run</strong><small>{generated.logicSummary}</small></p></div>
-                <dl><div><dt>INPUT</dt><dd>{generated.argument}</dd></div><div><dt>LOGIC</dt><dd>{generated.operation}</dd></div><div><dt>EXAMPLE</dt><dd>{generated.sampleInput}</dd></div></dl>
+                <dl><div><dt>INPUTS</dt><dd>{(generated.arguments || [{ name: generated.argument }]).map((item) => item.name).join(", ")}</dd></div><div><dt>LOGIC</dt><dd>{generated.operation}</dd></div><div><dt>EXAMPLE</dt><dd>{generated.sampleInput}</dd></div></dl>
+                {generated.generationNote && <p className="tool-note">{generated.generationNote}</p>}
+                {generated.capabilityNote && <p className="capability-note"><strong>Data note</strong>{generated.capabilityNote}</p>}
                 <button onClick={addGeneratedServer}>Add server to the playground →</button>
               </div>
             )}
