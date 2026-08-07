@@ -23,6 +23,26 @@ type ToolPlan = {
   why: string;
 };
 
+type ServerDraft = {
+  language: string;
+  tool: string;
+  description: string;
+  argument: string;
+  mutation: boolean;
+};
+
+type ClientDraft = {
+  language: string;
+  url: string;
+  approval: string;
+};
+
+type DiscoveredTool = {
+  name: string;
+  description?: string;
+  annotations?: { readOnlyHint?: boolean };
+};
+
 const stages = [
   ["01", "discover", "Meet the server"],
   ["02", "register", "Load its tools"],
@@ -109,6 +129,17 @@ function pretty(value: unknown) {
   return JSON.stringify(value, null, 2);
 }
 
+function workshopUrl(server: ServerDraft) {
+  const query = new URLSearchParams({
+    workshop: "1",
+    tool: server.tool || "my_tool",
+    argument: server.argument || "input",
+    description: server.description || "Handle a workshop input",
+    mutation: String(server.mutation),
+  });
+  return `/api/mcp?${query.toString()}`;
+}
+
 export function McpGlassbox() {
   const [view, setView] = useState<View>("playground");
   const [protocol, setProtocol] = useState<Protocol>("modern");
@@ -125,6 +156,7 @@ export function McpGlassbox() {
   const [answer, setAnswer] = useState("");
   const [toolPlan, setToolPlan] = useState<ToolPlan | null>(null);
   const [toolResult, setToolResult] = useState<unknown>(null);
+  const [discoveredTools, setDiscoveredTools] = useState<DiscoveredTool[]>([]);
   const [contextOpen, setContextOpen] = useState(false);
   const [toast, setToast] = useState("");
   const approvalResolve = useRef<((approved: boolean) => void) | null>(null);
@@ -139,6 +171,8 @@ export function McpGlassbox() {
   const [clientLanguage, setClientLanguage] = useState("typescript");
   const [clientUrl, setClientUrl] = useState("https://your-server.example/mcp");
   const [clientApproval, setClientApproval] = useState("always");
+  const [activeServer, setActiveServer] = useState<ServerDraft | null>(null);
+  const [activeClient, setActiveClient] = useState<ClientDraft | null>(null);
 
   const addEvent = (
     event: Omit<TraceEvent, "id" | "at">,
@@ -188,7 +222,8 @@ export function McpGlassbox() {
       kind: "request",
       payload: { headers, body },
     });
-    const response = await fetch("/api/mcp", {
+    const endpoint = activeClient?.url || "/api/mcp";
+    const response = await fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -233,6 +268,13 @@ export function McpGlassbox() {
   };
 
   const planWithProvider = async (): Promise<ToolPlan> => {
+    if (activeServer && activeClient?.url.includes("workshop=1")) {
+      return {
+        tool: activeServer.tool,
+        arguments: { [activeServer.argument]: prompt },
+        why: `Your workshop client discovered ${activeServer.tool} from the server you built, so the host can route this prompt into its declared ${activeServer.argument} argument.`,
+      };
+    }
     if (provider === "demo") return inferPlan(prompt);
     if (!providerKey || !providerModel) {
       setProviderOpen(true);
@@ -260,6 +302,7 @@ export function McpGlassbox() {
     setAnswer("");
     setToolPlan(null);
     setToolResult(null);
+    setDiscoveredTools([]);
     try {
       setStage(0);
       addEvent({
@@ -292,6 +335,7 @@ export function McpGlassbox() {
 
       setStage(1);
       const listed = await rpc("tools/list", {}, 2);
+      setDiscoveredTools(listed.tools || []);
       addEvent({
         title: `${listed.tools?.length || 0} tools registered`,
         subtitle: "client registry → model context",
@@ -312,7 +356,17 @@ export function McpGlassbox() {
       await wait(300);
 
       setStage(3);
-      const approved = await requestApproval(plan);
+      const asksEveryTime = !activeClient || activeClient.approval === "always";
+      const asksForWrite = activeClient?.approval === "writes" && Boolean(activeServer?.mutation);
+      const approved = asksEveryTime || asksForWrite ? await requestApproval(plan) : true;
+      if (approved && !asksEveryTime && !asksForWrite) {
+        addEvent({
+          title: "Client policy auto-approved",
+          subtitle: "client policy → host",
+          kind: "approval",
+          payload: { policy: activeClient?.approval, tool: plan.tool },
+        });
+      }
       if (!approved) {
         setAnswer("The tool call was cancelled. No data left the MCP host.");
         setStage(7);
@@ -411,9 +465,61 @@ export function McpGlassbox() {
     notify("Starter downloaded");
   };
 
-  const discoveredCount = events.some((event) => event.title === "tools/list result") ? 4 : 0;
+  const saveServerToPlayground = () => {
+    const server: ServerDraft = {
+      language: serverLanguage,
+      tool: serverTool || "my_tool",
+      description: serverDescription || "Handle a workshop input",
+      argument: serverArgument || "input",
+      mutation: serverMutation,
+    };
+    const url = workshopUrl(server);
+    setActiveServer(server);
+    setActiveClient(null);
+    setClientUrl(url);
+    setView("client");
+    notify("Server saved. Now connect its client.");
+  };
+
+  const saveClientToPlayground = () => {
+    const client = {
+      language: clientLanguage,
+      url: clientUrl,
+      approval: clientApproval,
+    };
+    setActiveClient(client);
+    setView("playground");
+    setEvents([]);
+    setDiscoveredTools([]);
+    if (activeServer) {
+      setPrompt(`Send this sample request through ${activeServer.tool}`);
+    }
+    notify("Client connected. The playground is ready.");
+  };
+
+  const useDemoPair = () => {
+    setActiveServer(null);
+    setActiveClient(null);
+    setDiscoveredTools([]);
+    setEvents([]);
+    setPrompt(suggestions[0]);
+    notify("Switched to the built-in demo pair.");
+  };
+
+  const discoveredCount = discoveredTools.length;
   const requestCount = events.filter((event) => event.kind === "request").length;
   const responseCount = events.filter((event) => event.kind === "response").length;
+  const registryTools: DiscoveredTool[] = discoveredTools.length
+    ? discoveredTools
+    : activeServer
+      ? [{ name: activeServer.tool, description: activeServer.description, annotations: { readOnlyHint: !activeServer.mutation } }]
+      : [
+          { name: "weather_current", annotations: { readOnlyHint: true } },
+          { name: "calculator_arithmetic", annotations: { readOnlyHint: true } },
+          { name: "github_repo_summary", annotations: { readOnlyHint: true } },
+          { name: "workspace_note_create", annotations: { readOnlyHint: false } },
+        ];
+  const activeEndpoint = activeClient?.url || "/api/mcp";
 
   return (
     <main className="app-shell">
@@ -445,9 +551,38 @@ export function McpGlassbox() {
       {view === "playground" && (
         <>
           <section className="hero">
-            <div className="eyebrow"><span className="pulse" /> real protocol traffic · safe demo tools</div>
-            <h1>Watch context cross the <em>wire.</em></h1>
-            <p>Ask an agent to do something. See the host discover an MCP server, register its tools, request approval, execute a call, and feed the result back into context.</p>
+            <div className="eyebrow"><span className="pulse" /> learn it · build it · run it</div>
+            <h1>Build both sides. Watch them <em>talk.</em></h1>
+            <p>MCP is the shared protocol—not the model and not the tool. It gives an AI host a standard way to discover what a server offers, call it through a client, and receive typed results.</p>
+
+            <div className="mcp-primer">
+              <header><span>MCP IN ONE PICTURE</span><strong>One host. One client per server. Clear boundaries.</strong></header>
+              <div className="mcp-picture" aria-label="Visual explanation of an MCP host, client, and server">
+                <div className="mcp-node host-node"><span>01</span><b>AI host</b><small>owns model, chat & permission</small></div>
+                <div className="mcp-link"><i>intent</i><b>JSON-RPC</b><i>result</i></div>
+                <div className="mcp-node client-node"><span>02</span><b>MCP client</b><small>connects, discovers & routes</small></div>
+                <div className="mcp-link"><i>tools/call</i><b>HTTP / stdio</b><i>content</i></div>
+                <div className="mcp-node server-node"><span>03</span><b>MCP server</b><small>exposes tools & does the work</small></div>
+              </div>
+              <div className="role-difference">
+                <div><span>CLIENT</span><strong>Asks and translates</strong><p>Lives with the AI host. It learns the server’s capabilities, applies client policy, sends protocol messages, and returns responses to context.</p></div>
+                <div><span>SERVER</span><strong>Offers and executes</strong><p>Lives beside the data or application. It publishes tool contracts, validates arguments, runs handlers, and returns typed content.</p></div>
+              </div>
+            </div>
+
+            <div className="connection-rack">
+              <div className="rack-title"><span>YOUR PLAYGROUND PAIR</span><small>{activeServer && activeClient ? "Built by you · connected" : "Built-in demo · ready instantly"}</small></div>
+              <button className={`rack-slot server ${activeServer ? "custom" : ""}`} onClick={() => setView("server")}>
+                <span>▣</span><div><small>MCP SERVER</small><strong>{activeServer?.tool || "Glassbox demo server"}</strong><code>{activeServer ? (activeServer.mutation ? "write-capable" : "read-only") : "4 safe demo tools"}</code></div><b>{activeServer ? "edit" : "build"} →</b>
+              </button>
+              <div className={`rack-wire ${activeServer && activeClient ? "connected" : ""}`}><i /><span>◆</span><i /><small>{activeServer && activeClient ? "CONNECTED" : "DEMO LINK"}</small></div>
+              <button className={`rack-slot client ${activeClient ? "custom" : ""}`} onClick={() => setView("client")}>
+                <span>◇</span><div><small>MCP CLIENT</small><strong>{activeClient ? `${activeClient.language} client` : "Glassbox demo client"}</strong><code>{activeClient ? `${activeClient.approval} approval` : "always asks"}</code></div><b>{activeClient ? "edit" : "build"} →</b>
+              </button>
+              {activeServer && activeClient && <button className="demo-reset" onClick={useDemoPair}>use built-in demo</button>}
+            </div>
+
+            <div className="playground-label"><span>LIVE PLAYGROUND</span><p>Type a request, approve the call, then inspect every packet.</p></div>
             <div className="prompt-shell">
               <textarea aria-label="Prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); runTrace(); } }} />
               <div className="prompt-footer">
@@ -456,6 +591,7 @@ export function McpGlassbox() {
               </div>
             </div>
             <div className="suggestions">
+              {activeServer && <button onClick={() => setPrompt(`Send this sample request through ${activeServer.tool}`)}>Test my {activeServer.tool} server</button>}
               {suggestions.map((item) => <button key={item} onClick={() => setPrompt(item)}>{item}</button>)}
             </div>
           </section>
@@ -488,10 +624,10 @@ export function McpGlassbox() {
 
             <article className={`glass-panel client-panel ${stage >= 1 && stage < 6 ? "lit" : ""}`}>
               <PanelHeading icon="◇" title="MCP client" tag="registry + policy" count={`${discoveredCount} tools`} />
-              <p className="panel-description">Translates host intent into validated protocol requests and routes responses back.</p>
+              <p className="panel-description">Translates host intent into validated protocol requests, enforces the approval policy, and routes responses back.</p>
               <div className="registry-list">
-                {["weather_current", "calculator_arithmetic", "github_repo_summary", "workspace_note_create"].map((tool, index) => (
-                  <div key={tool} className={toolPlan?.tool === tool ? "selected-tool" : ""}><span>{index === 3 ? "WRITE" : "READ"}</span><code>{tool}</code><b>{discoveredCount ? "ready" : "—"}</b></div>
+                {registryTools.map((tool) => (
+                  <div key={tool.name} className={toolPlan?.tool === tool.name ? "selected-tool" : ""}><span>{tool.annotations?.readOnlyHint === false ? "WRITE" : "READ"}</span><code>{tool.name}</code><b>{discoveredCount ? "ready" : "—"}</b></div>
                 ))}
               </div>
               <button className="xray-button" onClick={() => setContextOpen(true)}>context x-ray <span>see what the model receives ↗</span></button>
@@ -515,7 +651,7 @@ export function McpGlassbox() {
               <PanelHeading icon="▣" title="MCP server" tag="capabilities + handlers" count="online" />
               <p className="panel-description">Exposes tools, validates arguments, accesses the real system, and returns typed content.</p>
               <div className="server-stack">
-                <div><span className="server-status" /><p><small>ENDPOINT</small><strong>/api/mcp</strong></p><code>same origin</code></div>
+                <div><span className="server-status" /><p><small>ENDPOINT</small><strong>{activeEndpoint}</strong></p><code>{activeServer ? "workshop" : "demo"}</code></div>
                 <div><span>⌁</span><p><small>ACTIVE HANDLER</small><strong>{toolPlan?.tool || "waiting for tools/call"}</strong></p><code>{stage === 5 ? "executing" : "idle"}</code></div>
                 <div><span>↳</span><p><small>UPSTREAM</small><strong>{toolPlan?.tool === "weather_current" ? "Open-Meteo" : toolPlan?.tool === "github_repo_summary" ? "GitHub API" : toolPlan?.tool === "workspace_note_create" ? "demo workspace" : "local runtime"}</strong></p><code>{toolResult ? "returned" : "not called"}</code></div>
               </div>
@@ -535,6 +671,17 @@ export function McpGlassbox() {
 
       {view === "server" && (
         <BuilderPage eyebrow="SERVER WORKSHOP" title="Turn one function into an MCP server." description="Define the contract on the left. The glassbox generates a small modern Streamable HTTP server you can run, inspect, and extend.">
+          <WorkshopLesson
+            accent="server"
+            question="What happens when you create a server?"
+            answer="You publish a contract around work your application can already do. The server does not choose the tool—the host does."
+            steps={[
+              ["1", "Describe", "Name the tool and its input schema"],
+              ["2", "Advertise", "Return it when the client lists tools"],
+              ["3", "Handle", "Validate tools/call and run your code"],
+              ["4", "Return", "Send typed content back to the client"],
+            ]}
+          />
           <div className="builder-grid">
             <section className="builder-form">
               <BuilderStep number="01" title="Choose your runtime">
@@ -548,6 +695,10 @@ export function McpGlassbox() {
               <BuilderStep number="03" title="Declare its risk">
                 <button className={`risk-toggle ${serverMutation ? "danger" : "safe"}`} onClick={() => setServerMutation(!serverMutation)}><span>{serverMutation ? "!" : "✓"}</span><div><strong>{serverMutation ? "Mutates data" : "Read only"}</strong><small>{serverMutation ? "Client should require approval" : "Safe to inspect and retry"}</small></div></button>
               </BuilderStep>
+              <BuilderStep number="04" title="Connect it">
+                <p className="step-copy">Save this live workshop server, then build the client that will discover and call it.</p>
+                <button className="use-in-playground" onClick={saveServerToPlayground}>Save server · build its client →</button>
+              </BuilderStep>
             </section>
             <CodeWorkbench title={`${serverTool}.${serverLanguage === "python" ? "py" : "ts"}`} code={serverCode} onCopy={() => copyCode(serverCode)} onDownload={() => downloadCode(serverCode, `${serverTool}.${serverLanguage === "python" ? "py" : "ts"}`)} />
           </div>
@@ -556,6 +707,17 @@ export function McpGlassbox() {
 
       {view === "client" && (
         <BuilderPage eyebrow="CLIENT WORKSHOP" title="Connect your host to any MCP server." description="Configure a modern client, make its trust boundary explicit, and export a small starter that discovers and calls tools.">
+          <WorkshopLesson
+            accent="client"
+            question="What happens when you create a client?"
+            answer="You give the AI host one controlled connection to one server. The client converts host intent into MCP messages and responses back into context."
+            steps={[
+              ["1", "Connect", "Open HTTP or local stdio transport"],
+              ["2", "Discover", "Read server capabilities and tools"],
+              ["3", "Protect", "Apply approval and trust policy"],
+              ["4", "Route", "Match every response to its request"],
+            ]}
+          />
           <div className="builder-grid">
             <section className="builder-form">
               <BuilderStep number="01" title="Choose your runtime">
@@ -567,6 +729,10 @@ export function McpGlassbox() {
               </BuilderStep>
               <BuilderStep number="03" title="Set the approval boundary">
                 <div className="segmented approval-options"><button className={clientApproval === "always" ? "active" : ""} onClick={() => setClientApproval("always")}>Always ask</button><button className={clientApproval === "writes" ? "active" : ""} onClick={() => setClientApproval("writes")}>Writes only</button><button className={clientApproval === "never" ? "active" : ""} onClick={() => setClientApproval("never")}>Never</button></div>
+              </BuilderStep>
+              <BuilderStep number="04" title="Use it">
+                <p className="step-copy">Connect this client to the playground. Its URL and approval policy will control the next live trace.</p>
+                <button className="use-in-playground" onClick={saveClientToPlayground}>Connect client · open playground →</button>
               </BuilderStep>
             </section>
             <CodeWorkbench title={`client.${clientLanguage === "python" ? "py" : "ts"}`} code={clientCode} onCopy={() => copyCode(clientCode)} onDownload={() => downloadCode(clientCode, `client.${clientLanguage === "python" ? "py" : "ts"}`)} />
@@ -602,7 +768,7 @@ export function McpGlassbox() {
         <div className="modal-backdrop" onClick={() => setContextOpen(false)}>
           <section className="context-modal" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="context-title">
             <button className="drawer-close" onClick={() => setContextOpen(false)}>×</button><span className="modal-kicker">CONTEXT X-RAY</span><h2 id="context-title">What the model can actually see</h2><p>MCP carries capabilities and results. The host decides which pieces become model context.</p>
-            <div className="context-stack"><div><span>01 · SYSTEM</span><pre>You are the reasoning layer inside MCP Glassbox. Select only tools relevant to the user’s request. Never claim a tool ran until its result is returned.</pre></div><div><span>02 · DISCOVERED TOOLS</span><pre>{discoveredCount ? "weather_current(inputSchema)\ncalculator_arithmetic(inputSchema)\ngithub_repo_summary(inputSchema)\nworkspace_note_create(inputSchema)" : "Run a trace to load the server’s tool definitions."}</pre></div><div><span>03 · USER</span><pre>{prompt}</pre></div><div><span>04 · TOOL RESULT</span><pre>{toolResult ? pretty(toolResult) : "No tool result has been injected yet."}</pre></div></div>
+            <div className="context-stack"><div><span>01 · SYSTEM</span><pre>You are the reasoning layer inside MCP Glassbox. Select only tools relevant to the user’s request. Never claim a tool ran until its result is returned.</pre></div><div><span>02 · DISCOVERED TOOLS</span><pre>{discoveredCount ? discoveredTools.map((tool) => `${tool.name}(inputSchema)`).join("\n") : "Run a trace to load the server’s tool definitions."}</pre></div><div><span>03 · USER</span><pre>{prompt}</pre></div><div><span>04 · TOOL RESULT</span><pre>{toolResult ? pretty(toolResult) : "No tool result has been injected yet."}</pre></div></div>
           </section>
         </div>
       )}
@@ -633,6 +799,10 @@ function BuilderPage({ eyebrow, title, description, children }: { eyebrow: strin
 
 function BuilderStep({ number, title, children }: { number: string; title: string; children: React.ReactNode }) {
   return <div className="builder-step"><div className="builder-step-title"><span>{number}</span><h2>{title}</h2></div>{children}</div>;
+}
+
+function WorkshopLesson({ accent, question, answer, steps }: { accent: "server" | "client"; question: string; answer: string; steps: readonly (readonly [string, string, string])[] }) {
+  return <section className={`workshop-lesson ${accent}`}><div className="lesson-copy"><span>VISUAL WALKTHROUGH</span><h2>{question}</h2><p>{answer}</p></div><div className="lesson-flow">{steps.map(([number, title, note], index) => <div className="lesson-step" key={title}><span>{number}</span><strong>{title}</strong><small>{note}</small>{index < steps.length - 1 && <b>→</b>}</div>)}</div></section>;
 }
 
 function CodeWorkbench({ title, code, onCopy, onDownload }: { title: string; code: string; onCopy: () => void; onDownload: () => void }) {

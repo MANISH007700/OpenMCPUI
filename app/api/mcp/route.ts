@@ -55,6 +55,42 @@ const tools = [
   },
 ];
 
+type WorkshopTool = {
+  name: string;
+  title: string;
+  description: string;
+  argument: string;
+  inputSchema: {
+    type: "object";
+    properties: Record<string, { type: "string"; description: string }>;
+    required: string[];
+  };
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+};
+
+function workshopToolFrom(request: Request): WorkshopTool | null {
+  const params = new URL(request.url).searchParams;
+  if (params.get("workshop") !== "1") return null;
+  const rawName = params.get("tool") || "my_tool";
+  const rawArgument = params.get("argument") || "input";
+  const name = /^[a-zA-Z0-9_-]{1,64}$/.test(rawName) ? rawName : "my_tool";
+  const argument = /^[a-zA-Z0-9_]{1,48}$/.test(rawArgument) ? rawArgument : "input";
+  const description = (params.get("description") || "Handle a workshop input").slice(0, 240);
+  const mutation = params.get("mutation") === "true";
+  return {
+    name,
+    title: name.replaceAll("_", " "),
+    description,
+    argument,
+    inputSchema: {
+      type: "object",
+      properties: { [argument]: { type: "string", description: `Value passed to ${name}` } },
+      required: [argument],
+    },
+    annotations: { readOnlyHint: !mutation, destructiveHint: false },
+  };
+}
+
 const cities: Record<string, { lat: number; lon: number; label: string }> = {
   delhi: { lat: 28.6139, lon: 77.209, label: "Delhi" },
   bengaluru: { lat: 12.9716, lon: 77.5946, label: "Bengaluru" },
@@ -126,7 +162,21 @@ function calculate(expression: string) {
   return value;
 }
 
-async function callTool(name: string, args: Record<string, unknown>) {
+async function callTool(name: string, args: Record<string, unknown>, workshopTool?: WorkshopTool | null) {
+  if (workshopTool && name === workshopTool.name) {
+    const value = String(args[workshopTool.argument] || "");
+    return {
+      resultType: "complete",
+      content: [{ type: "text", text: `${workshopTool.name} handled “${value}” through the server you built in MCP Glassbox.` }],
+      structuredContent: {
+        workshop: true,
+        tool: workshopTool.name,
+        argument: workshopTool.argument,
+        value,
+        mutated: !workshopTool.annotations.readOnlyHint,
+      },
+    };
+  }
   if (name === "weather_current") {
     const requested = String(args.location || "Delhi").toLowerCase();
     const city = cities[requested] || cities.delhi;
@@ -193,6 +243,8 @@ async function callTool(name: string, args: Record<string, unknown>) {
 }
 
 export async function POST(request: Request) {
+  const workshopTool = workshopToolFrom(request);
+  const activeTools = workshopTool ? [workshopTool] : tools;
   let message: { id?: string | number; method?: string; params?: Record<string, unknown> };
   try {
     message = await request.json();
@@ -217,16 +269,16 @@ export async function POST(request: Request) {
       capabilities: { tools: { listChanged: false } },
       ttlMs: 3_600_000,
       cacheScope: "public",
-      _meta: { "io.modelcontextprotocol/serverInfo": { name: "mcp-glassbox-demo", version: "1.0.0" } },
+      _meta: { "io.modelcontextprotocol/serverInfo": { name: workshopTool ? "mcp-glassbox-workshop" : "mcp-glassbox-demo", version: "1.0.0" } },
     });
   }
   if (message.method === "tools/list") {
-    return result(id, { resultType: "complete", tools, ttlMs: 300_000, cacheScope: "public" });
+    return result(id, { resultType: "complete", tools: activeTools, ttlMs: 300_000, cacheScope: "public" });
   }
   if (message.method === "tools/call") {
     const params = message.params || {};
     try {
-      const value = await callTool(String(params.name || ""), (params.arguments || {}) as Record<string, unknown>);
+      const value = await callTool(String(params.name || ""), (params.arguments || {}) as Record<string, unknown>, workshopTool);
       return result(id, value);
     } catch (caught) {
       const messageText = caught instanceof Error ? caught.message : "Tool execution failed";

@@ -30,8 +30,11 @@ test("server-renders the MCP Glassbox experience", async () => {
 
   const html = await response.text();
   assert.match(html, /<title>MCP Glassbox — Model Context Protocol, made visible<\/title>/i);
-  assert.match(html, /Watch context cross the/);
-  assert.match(html, /<em>wire\.<\/em>/);
+  assert.match(html, /Build both sides\. Watch them/);
+  assert.match(html, /<em>talk\.<\/em>/);
+  assert.match(html, /MCP IN ONE PICTURE/);
+  assert.match(html, /Asks and translates/);
+  assert.match(html, /Offers and executes/);
   assert.match(html, /Run the glassbox/);
   assert.match(html, /build server/i);
   assert.match(html, /build client/i);
@@ -54,6 +57,7 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(plannerRoute, /api\.openai\.com/);
   assert.match(plannerRoute, /api\.anthropic\.com/);
   assert.match(plannerRoute, /openrouter\.ai/);
-  assert.match(netlifyConfig, /publish\s*=\s*"dist\/client"/);
+  assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
+  assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));
 });

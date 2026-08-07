@@ -24,6 +24,9 @@ export async function generateMetadata(): Promise<Metadata> {
     title: "MCP Glassbox — Model Context Protocol, made visible",
     description:
       "Watch an AI host discover, call, and receive tools through MCP. Inspect every packet, then generate a working client or server.",
+    icons: {
+      icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    },
     openGraph: {
       title: "MCP Glassbox",
       description: "Model Context Protocol, made visible.",
