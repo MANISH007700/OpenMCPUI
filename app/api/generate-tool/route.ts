@@ -13,7 +13,14 @@ const operations = new Set([
   "route_estimate",
 ]);
 
-type GeneratedArgument = { name: string; description: string };
+type InputType = "string" | "number" | "boolean";
+type GeneratedArgument = {
+  name: string;
+  type: InputType;
+  description: string;
+  placeholder: string;
+  required: boolean;
+};
 type GeneratedTool = {
   name: string;
   description: string;
@@ -33,6 +40,7 @@ type RequestBody = {
   provider?: unknown;
   apiKey?: unknown;
   model?: unknown;
+  inputs?: unknown;
 };
 
 function safeName(value: unknown, fallback = "generated_tool", max = 64) {
@@ -56,30 +64,63 @@ function summary(operation: string) {
   return labels[operation] || labels.echo;
 }
 
-function operationArguments(operation: string, raw: Partial<GeneratedTool>) {
+function normalizeArgument(item: Partial<GeneratedArgument>, fallbackName = "input"): GeneratedArgument {
+  const type = (["string", "number", "boolean"] as string[]).includes(String(item.type))
+    ? String(item.type) as InputType
+    : "string";
+  return {
+    name: safeName(item.name, fallbackName, 48),
+    type,
+    description: String(item.description || "Tool input").slice(0, 120),
+    placeholder: String(item.placeholder || (type === "number" ? "42" : type === "boolean" ? "true" : "Enter a value")).slice(0, 100),
+    required: item.required !== false,
+  };
+}
+
+function requestedArguments(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item, index) => normalizeArgument(item && typeof item === "object" ? item : {}, `input_${index + 1}`))
+    .filter((item, index, values) => values.findIndex((candidate) => candidate.name === item.name) === index)
+    .slice(0, 4);
+}
+
+function operationArguments(operation: string, raw: Partial<GeneratedTool>, requested: GeneratedArgument[] = []) {
+  if (requested.length && (operation !== "route_estimate" || requested.length >= 2)) return requested;
   if (operation === "route_estimate") {
     return [
-      { name: "origin", description: "Starting place or latitude,longitude" },
-      { name: "destination", description: "Destination place or latitude,longitude" },
+      normalizeArgument({ name: "origin", description: "Starting place or latitude,longitude", placeholder: "Mumbai" }),
+      normalizeArgument({ name: "destination", description: "Destination place or latitude,longitude", placeholder: "Pune" }),
     ];
   }
-  if (operation === "calculate") return [{ name: "expression", description: "Arithmetic expression" }];
+  if (requested.length) return requested;
+  if (operation === "calculate") return [normalizeArgument({ name: "expression", description: "Arithmetic expression", placeholder: "(48 + 12) * 3" })];
   const supplied = Array.isArray(raw.arguments)
     ? raw.arguments
-      .map((item) => ({
-        name: safeName(item?.name, "input", 48),
-        description: String(item?.description || "Tool input").slice(0, 120),
-      }))
+      .map((item) => normalizeArgument(item, "input"))
       .filter((item, index, values) => values.findIndex((candidate) => candidate.name === item.name) === index)
       .slice(0, 4)
     : [];
   if (supplied.length) return supplied;
-  return [{ name: safeName(raw.argument, "text", 48), description: "Value passed to the tool" }];
+  return [normalizeArgument({ name: safeName(raw.argument, "text", 48), description: "Value passed to the tool" }, "text")];
 }
 
-function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string): GeneratedTool {
+function sampleText(value: unknown, args: GeneratedArgument[], fallback: string) {
+  if (typeof value === "string" && value.trim() && value !== "[object Object]") return value.slice(0, 180);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .slice(0, 4)
+      .map(([name, entry]) => `${name}: ${String(entry)}`);
+    if (entries.length) return entries.join(", ").slice(0, 180);
+  }
+  if (args.length) return args.map((item) => `${item.name}: ${item.placeholder}`).join(", ").slice(0, 180);
+  return fallback;
+}
+
+function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string, requested: GeneratedArgument[] = []): GeneratedTool {
   const operation = operations.has(String(raw.operation)) ? String(raw.operation) : "echo";
-  const args = operationArguments(operation, raw);
+  const args = operationArguments(operation, raw, requested);
   const samples: Record<string, string> = {
     calculate: "(48 + 12) * 3",
     slugify: "My first MCP tool",
@@ -99,7 +140,7 @@ function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string
     arguments: args,
     operation,
     template: String(raw.template || (operation === "template" ? "Hello, {input}!" : "{input}")).slice(0, 220),
-    sampleInput: String(raw.sampleInput || samples[operation] || samples.echo).slice(0, 180),
+    sampleInput: sampleText(raw.sampleInput, args, samples[operation] || samples.echo),
     logicSummary: summary(operation),
     capabilityNote: operation === "route_estimate"
       ? "This uses live public map services for a current route estimate. Traffic-adjusted ETAs require a separate commercial traffic-data API key."
@@ -108,7 +149,7 @@ function normalize(raw: Partial<GeneratedTool>, toolName: string, intent: string
   };
 }
 
-function infer(toolName: string, intent: string): GeneratedTool {
+function infer(toolName: string, intent: string, requested: GeneratedArgument[] = []): GeneratedTool {
   const lower = intent.toLowerCase();
   let operation = "echo";
   if (/traffic|driv(?:e|ing)|route|direction|travel time|two coordinates?/.test(lower)) operation = "route_estimate";
@@ -120,10 +161,10 @@ function infer(toolName: string, intent: string): GeneratedTool {
   else if (/extract.*number|find.*number|numbers? from/.test(lower)) operation = "extract_numbers";
   else if (/calculat|arithmetic|math|expression/.test(lower)) operation = "calculate";
   else if (/greet|welcome|hello|template|message/.test(lower)) operation = "template";
-  return normalize({ operation }, toolName, intent);
+  return normalize({ operation }, toolName, intent, requested);
 }
 
-function parseModelTool(text: string, toolName: string, intent: string) {
+function parseModelTool(text: string, toolName: string, intent: string, requested: GeneratedArgument[] = []) {
   const candidates = [
     ...Array.from(text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi), (match) => match[1]),
     ...Array.from(text.matchAll(/\{[\s\S]*?\}(?=\s*$|\s*```)/g), (match) => match[0]),
@@ -133,18 +174,18 @@ function parseModelTool(text: string, toolName: string, intent: string) {
   if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
   for (const candidate of candidates) {
     try {
-      return normalize(JSON.parse(candidate), toolName, intent);
+      return normalize(JSON.parse(candidate), toolName, intent, requested);
     } catch {
       // Try the next JSON-looking block.
     }
   }
   return normalize({
-    ...infer(toolName, intent),
+    ...infer(toolName, intent, requested),
     generationNote: "The model replied, but its format needed a safe automatic repair before the tool could run.",
-  }, toolName, intent);
+  }, toolName, intent, requested);
 }
 
-const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, arguments, operation, template, sampleInput. arguments is an array of objects with name and description. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template, route_estimate. Use route_estimate for routing, driving time, traffic, directions, or two-coordinate requests; it always receives origin and destination. Pick the closest useful operation. For template, include {input} exactly once. Do not add storage, shell commands, secrets, arbitrary network URLs, or executable code.`;
+const contract = `You generate safe MCP tool definitions, never arbitrary code. Return only JSON with keys: name, description, arguments, operation, template, sampleInput. arguments is an array of objects with name, type, description, placeholder, and required. type must be string, number, or boolean. operation MUST be one of: echo, uppercase, lowercase, reverse, word_count, slugify, extract_numbers, calculate, template, route_estimate. Use route_estimate for routing, driving time, traffic, directions, or two-coordinate requests; it always receives origin and destination. Pick the closest useful operation. For template, include {input} exactly once. Do not add storage, shell commands, secrets, arbitrary network URLs, or executable code.`;
 
 function pause(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -323,6 +364,7 @@ export async function POST(request: Request) {
       const provider = String(body.provider || "demo");
       const model = String(body.model || "").trim();
       const apiKey = String(body.apiKey || "").trim();
+      const requestedInputs = requestedArguments(body.inputs);
       const abortController = new AbortController();
       const timeout = setTimeout(() => abortController.abort(), 50_000);
 
@@ -336,7 +378,7 @@ export async function POST(request: Request) {
           await pause(350);
           send("status", { message: "Matching it to safe runnable logic…" });
           await pause(350);
-          const tool = infer(toolName, intent);
+          const tool = infer(toolName, intent, requestedInputs);
           send("status", { message: "Validating the inputs and output…" });
           await pause(250);
           send("result", { tool });
@@ -346,7 +388,7 @@ export async function POST(request: Request) {
         if (!apiKey || !model) throw new Error("Model ID and API key are required for this provider.");
         const label = provider === "openrouter" ? "OpenRouter" : provider === "anthropic" ? "Anthropic" : provider === "gemini" ? "Gemini" : "OpenAI";
         send("status", { message: provider === "openrouter" ? `Checking OpenRouter model “${model}”…` : `Connecting to ${label}…` });
-        const userPrompt = `Tool name: ${toolName}\nWhat it should do: ${intent}`;
+        const userPrompt = `Tool name: ${toolName}\nWhat it should do: ${intent}\nRequired input design: ${JSON.stringify(requestedInputs)}`;
         const onToken = (text: string) => send("token", { text });
         let text = "";
         if (provider === "anthropic") {
@@ -368,7 +410,7 @@ export async function POST(request: Request) {
         }
         if (!text.trim()) throw new Error(`${label} returned an empty response.`);
         send("status", { message: "Model response received. Validating the safe tool definition…" });
-        const tool = parseModelTool(text, toolName, intent);
+        const tool = parseModelTool(text, toolName, intent, requestedInputs);
         send("status", { message: "Safe runnable tool ready." });
         send("result", { tool });
       } catch (caught) {

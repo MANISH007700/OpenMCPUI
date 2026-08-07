@@ -5,7 +5,7 @@ type Tool = {
   title?: string;
   description?: string;
   inputSchema?: {
-    properties?: Record<string, { type?: string; enum?: string[]; default?: unknown }>;
+    properties?: Record<string, { type?: string; enum?: string[]; default?: unknown; description?: string; examples?: unknown[] }>;
     required?: string[];
   };
 };
@@ -81,6 +81,7 @@ function afterCommand(prompt: string) {
 function extractArguments(prompt: string, tool: Tool) {
   const lower = prompt.toLowerCase();
   const properties = tool.inputSchema?.properties || {};
+  const required = new Set(tool.inputSchema?.required || []);
   const args: Record<string, unknown> = {};
 
   if (tool.name === "calculator_arithmetic") {
@@ -120,6 +121,14 @@ function extractArguments(prompt: string, tool: Tool) {
     args.body = prompt;
   }
 
+  for (const name of Object.keys(properties)) {
+    if (args[name] !== undefined) continue;
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const namedValue = prompt.match(new RegExp(`\\b${escapedName}\\s*(?:=|:)\\s*(?:[“\"]([^”\"]+)[”\"]|'([^']+)'|([^,;\\n]+))`, "i"));
+    const value = namedValue?.slice(1).find(Boolean)?.trim();
+    if (value) args[name] = value;
+  }
+
   const propertyNames = Object.keys(properties);
   if (!Object.keys(args).length && propertyNames.length >= 2) {
     const coordinatePairs = Array.from(prompt.matchAll(/-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?/g), (match) => match[0]);
@@ -142,9 +151,14 @@ function extractArguments(prompt: string, tool: Tool) {
   }
 
   for (const [name, schema] of Object.entries(properties)) {
-    if (args[name] === undefined) args[name] = schema.default ?? (quoted(prompt) || afterCommand(prompt));
+    if (args[name] === undefined && schema.default !== undefined) args[name] = schema.default;
+    if (args[name] === undefined && required.has(name)) args[name] = quoted(prompt) || afterCommand(prompt);
+    if (args[name] === undefined) continue;
     if (schema.enum?.length && !schema.enum.includes(String(args[name]))) args[name] = schema.default ?? schema.enum[0];
-    if (schema.type === "number") args[name] = Number(args[name]);
+    if (schema.type === "number") {
+      const number = Number(args[name]);
+      if (Number.isFinite(number)) args[name] = number;
+    }
     if (schema.type === "boolean") args[name] = String(args[name]).toLowerCase() === "true";
   }
   return args;

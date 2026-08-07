@@ -114,7 +114,7 @@ type WorkshopTool = {
   template: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, { type: "string"; description: string }>;
+    properties: Record<string, { type: "string" | "number" | "boolean"; description: string; examples?: unknown[] }>;
     required: string[];
   };
   annotations: { readOnlyHint: boolean; destructiveHint: boolean };
@@ -127,7 +127,7 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
   const rawArgument = params.get("argument") || "input";
   const name = /^[a-zA-Z0-9_-]{1,64}$/.test(rawName) ? rawName : "my_tool";
   const argument = /^[a-zA-Z0-9_]{1,48}$/.test(rawArgument) ? rawArgument : "input";
-  let argumentDefinitions: { name: string; description?: string }[] = [];
+  let argumentDefinitions: { name: string; type?: string; description?: string; placeholder?: string; required?: boolean }[] = [];
   try {
     const parsed = JSON.parse(params.get("arguments") || "[]");
     if (Array.isArray(parsed)) argumentDefinitions = parsed;
@@ -137,11 +137,16 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
   const normalizedArguments = argumentDefinitions
     .map((item) => ({
       name: /^[a-zA-Z0-9_]{1,48}$/.test(String(item?.name || "")) ? String(item.name) : "",
+      type: (["string", "number", "boolean"] as string[]).includes(String(item?.type))
+        ? String(item.type) as "string" | "number" | "boolean"
+        : "string",
       description: String(item?.description || "Tool input").slice(0, 120),
+      placeholder: String(item?.placeholder || "").slice(0, 100),
+      required: item?.required !== false,
     }))
     .filter((item, index, values) => item.name && values.findIndex((candidate) => candidate.name === item.name) === index)
     .slice(0, 4);
-  if (!normalizedArguments.length) normalizedArguments.push({ name: argument, description: `Value passed to ${name}` });
+  if (!normalizedArguments.length) normalizedArguments.push({ name: argument, type: "string", description: `Value passed to ${name}`, placeholder: "Enter a value", required: true });
   const description = (params.get("description") || "Handle a workshop input").slice(0, 240);
   const mutation = params.get("mutation") === "true";
   const allowedOperations = new Set(["echo", "uppercase", "lowercase", "reverse", "word_count", "slugify", "extract_numbers", "calculate", "template", "route_estimate"]);
@@ -157,8 +162,12 @@ function workshopToolFrom(request: Request): WorkshopTool | null {
     template: (params.get("template") || "{input}").slice(0, 220),
     inputSchema: {
       type: "object",
-      properties: Object.fromEntries(normalizedArguments.map((item) => [item.name, { type: "string", description: item.description }])),
-      required: normalizedArguments.map((item) => item.name),
+      properties: Object.fromEntries(normalizedArguments.map((item) => [item.name, {
+        type: item.type,
+        description: item.description,
+        ...(item.placeholder ? { examples: [item.type === "number" ? Number(item.placeholder) || item.placeholder : item.type === "boolean" ? item.placeholder === "true" : item.placeholder] } : {}),
+      }])),
+      required: normalizedArguments.filter((item) => item.required).map((item) => item.name),
     },
     annotations: { readOnlyHint: !mutation, destructiveHint: false },
   };
@@ -292,8 +301,10 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
     else if (workshopTool.operation === "slugify") output = value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     else if (workshopTool.operation === "extract_numbers") output = (value.match(/-?\d*\.?\d+/g) || []).join(", ") || "No numbers found";
     else if (workshopTool.operation === "calculate") output = String(calculate(value));
-    else if (workshopTool.operation === "template") output = workshopTool.template.replace("{input}", value);
-    else output = value;
+    else if (workshopTool.operation === "template") {
+      output = workshopTool.template.replaceAll("{input}", value);
+      for (const argumentName of workshopTool.arguments) output = output.replaceAll(`{${argumentName}}`, String(args[argumentName] ?? ""));
+    } else output = workshopTool.arguments.length > 1 ? JSON.stringify(args, null, 2) : value;
     return {
       resultType: "complete",
       content: [{ type: "text", text: output }],
@@ -302,6 +313,7 @@ async function callTool(name: string, args: Record<string, unknown>, workshopToo
         tool: workshopTool.name,
         argument: workshopTool.argument,
         input: value,
+        inputs: args,
         output,
         operation: workshopTool.operation,
       },

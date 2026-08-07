@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 
-async function render(pathname = "/") {
+async function callApp(pathname = "/", init = {}) {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
   const { default: worker } = await import(workerUrl.href);
 
   return worker.fetch(
     new Request(`http://localhost${pathname}`, {
-      headers: { accept: "text/html" },
+      ...init,
+      headers: { accept: "text/html", ...init.headers },
     }),
     {
       ASSETS: {
@@ -21,6 +22,10 @@ async function render(pathname = "/") {
       passThroughOnException() {},
     },
   );
+}
+
+async function render(pathname = "/") {
+  return callApp(pathname);
 }
 
 test("server-renders the minimal OpenMCP UI experience", async () => {
@@ -69,6 +74,8 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(generatorRoute, /text\/event-stream/);
   assert.match(generatorRoute, /streamOpenAiCompatible/);
   assert.match(generatorRoute, /rejected the API key/);
+  assert.match(generatorRoute, /sampleText/);
+  assert.match(generatorRoute, /value !== "\[object Object\]"/);
   assert.match(routerRoute, /chooseTool/);
   assert.match(routerRoute, /extractArguments/);
   assert.match(routerRoute, /The client read your request/);
@@ -87,7 +94,37 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(componentSource, /Built with/);
   assert.match(componentSource, /Manish Sharma/);
   assert.match(componentSource, /github\.com\/MANISH007700/);
+  assert.match(componentSource, /What information does it need/);
+  assert.match(componentSource, /View generated MCP code/);
+  assert.match(componentSource, /Inputs this tool understands/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));
+});
+
+test("generated custom inputs keep their types and readable examples", async () => {
+  const response = await callApp("/api/generate-tool", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "text/event-stream" },
+    body: JSON.stringify({
+      toolName: "rainfall_lookup",
+      intent: "Return supplied rainfall information",
+      provider: "demo",
+      inputs: [
+        { name: "city", type: "string", placeholder: "Mumbai", required: true, description: "City" },
+        { name: "rainfall_mm", type: "number", placeholder: "25", required: true, description: "Rainfall" },
+      ],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  const resultBlock = stream.split(/\r?\n\r?\n/).find((block) => block.startsWith("event: result"));
+  assert.ok(resultBlock);
+  const data = JSON.parse(resultBlock.split(/\r?\n/).find((line) => line.startsWith("data: ")).slice(6));
+  assert.equal(data.tool.sampleInput, "city: Mumbai, rainfall_mm: 25");
+  assert.doesNotMatch(data.tool.sampleInput, /\[object Object\]/);
+  assert.deepEqual(data.tool.arguments.map(({ name, type, required }) => ({ name, type, required })), [
+    { name: "city", type: "string", required: true },
+    { name: "rainfall_mm", type: "number", required: true },
+  ]);
 });
