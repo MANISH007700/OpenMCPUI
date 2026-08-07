@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-type Provider = "demo" | "openai" | "anthropic" | "openrouter";
+type Provider = "demo" | "openai" | "anthropic" | "openrouter" | "gemini";
+type ProviderModel = { id: string; name: string; detail?: string };
 type PropertySchema = {
   type?: string;
   description?: string;
@@ -90,6 +91,7 @@ const providerOptions: { id: Provider; name: string; detail: string; badge?: str
   { id: "openai", name: "OpenAI", detail: "Use your model and key" },
   { id: "anthropic", name: "Anthropic", detail: "Use your Claude model" },
   { id: "openrouter", name: "OpenRouter", detail: "Choose from routed models" },
+  { id: "gemini", name: "Gemini", detail: "Use your Google AI key" },
 ];
 
 function customEndpoint(serverName: string, tool: GeneratedTool) {
@@ -135,6 +137,9 @@ export function McpGlassbox() {
   const [provider, setProvider] = useState<Provider>("demo");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [providerModels, setProviderModels] = useState<ProviderModel[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState("");
   const [generated, setGenerated] = useState<GeneratedTool | null>(null);
   const [generationSteps, setGenerationSteps] = useState<string[]>([]);
   const [generationPreview, setGenerationPreview] = useState("");
@@ -142,6 +147,40 @@ export function McpGlassbox() {
 
   const selectedServer = servers.find((server) => server.id === selectedServerId) || servers[0];
   const connectedServer = servers.find((server) => server.id === connectedServerId) || null;
+
+  useEffect(() => {
+    if (provider === "demo" || apiKey.trim().length < 8) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setModelsLoading(true);
+      setModelsError("");
+      try {
+        const response = await fetch("/api/provider-models", {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider, apiKey: apiKey.trim() }),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Could not load models for this key.");
+        const nextModels = (body.models || []) as ProviderModel[];
+        setProviderModels(nextModels);
+        setModel((current) => nextModels.some((item) => item.id === current) ? current : nextModels[0]?.id || "");
+      } catch (caught) {
+        if (caught instanceof Error && caught.name === "AbortError") return;
+        setProviderModels([]);
+        setModelsError(caught instanceof Error ? caught.message : "Could not load models for this key.");
+      } finally {
+        if (!controller.signal.aborted) setModelsLoading(false);
+      }
+    }, 500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [apiKey, provider]);
 
   const selectServer = (id: string) => {
     const next = servers.find((server) => server.id === id) || servers[0];
@@ -301,7 +340,12 @@ export function McpGlassbox() {
       setGenerationError(text);
       setMessage(text);
     } finally {
-      if (provider !== "demo") setApiKey("");
+      if (provider !== "demo") {
+        setApiKey("");
+        setProviderModels([]);
+        setModelsLoading(false);
+        setModelsError("");
+      }
       setBusy(false);
     }
   };
@@ -443,7 +487,7 @@ export function McpGlassbox() {
         </aside>
       </section>
 
-      <footer className="minimal-footer"><span><i /> OpenMCP UI</span><p>Ask naturally. The client handles the tool call.</p><button onClick={() => setStoryOpen(true)}>See the simple history ↗</button></footer>
+      <footer className="minimal-footer"><span><i /> OpenMCP UI</span><p className="creator-credit">Built with <b>♥</b> by <a href="https://github.com/MANISH007700" target="_blank" rel="noreferrer">Manish Sharma</a></p><button onClick={() => setStoryOpen(true)}>See the simple history ↗</button></footer>
 
       {createOpen && (
         <div className="simple-modal-backdrop" onClick={() => setCreateOpen(false)}>
@@ -465,14 +509,38 @@ export function McpGlassbox() {
               <p>Built-in works immediately. Or use your preferred AI provider.</p>
               <div>
                 {providerOptions.map((option) => (
-                  <button type="button" key={option.id} disabled={busy} className={provider === option.id ? "selected" : ""} onClick={() => { setProvider(option.id); if (option.id === "openrouter" && !model) setModel("openrouter/free"); setGenerated(null); setGenerationSteps([]); setGenerationPreview(""); setGenerationError(""); }}>
+                  <button type="button" key={option.id} disabled={busy} className={provider === option.id ? "selected" : ""} onClick={() => { setProvider(option.id); setModel(""); setApiKey(""); setProviderModels([]); setModelsLoading(false); setModelsError(""); setGenerated(null); setGenerationSteps([]); setGenerationPreview(""); setGenerationError(""); }}>
                     <span>{option.badge || "AI provider"}</span><strong>{option.name}</strong><small>{option.detail}</small><i>{provider === option.id ? "✓" : ""}</i>
                   </button>
                 ))}
               </div>
             </fieldset>
 
-            {provider !== "demo" && <div className="provider-fields"><div><strong>Connect {providerOptions.find((option) => option.id === provider)?.name}</strong><small>Your key is used once, then cleared from this form.</small></div><label>Model ID<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Enter the exact model ID" />{provider === "openrouter" && <button type="button" onClick={() => setModel("openrouter/free")}>Use OpenRouter&apos;s free router</button>}</label><label>API key<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Paste your API key" /></label></div>}
+            {provider !== "demo" && <div className="provider-fields">
+              <div className="provider-heading">
+                <div><span>CONNECT PROVIDER</span><strong>{providerOptions.find((option) => option.id === provider)?.name}</strong><small>Paste your key and the available models appear automatically.</small></div>
+                <b>Key is never saved</b>
+              </div>
+              <label className="provider-key-field">API key
+                <input type="password" autoComplete="off" spellCheck={false} value={apiKey} onChange={(event) => { const nextKey = event.target.value; setApiKey(nextKey); setProviderModels([]); setModelsError(""); setModelsLoading(nextKey.trim().length >= 8); setGenerated(null); }} placeholder={`Paste your ${providerOptions.find((option) => option.id === provider)?.name} API key`} />
+                <small>Used only for model lookup and this generation request.</small>
+              </label>
+              <div className="provider-model-field">
+                <label htmlFor="provider-model">Model</label>
+                {!apiKey.trim() && <div className="model-placeholder">Paste your API key first</div>}
+                {apiKey.trim() && modelsLoading && <div className="model-loading"><i /> Checking your key and loading models…</div>}
+                {apiKey.trim() && !modelsLoading && providerModels.length > 0 && <>
+                  <select id="provider-model" value={model} onChange={(event) => setModel(event.target.value)}>
+                    {providerModels.map((item) => <option key={item.id} value={item.id}>{item.name}{item.detail ? ` — ${item.detail}` : ""}</option>)}
+                  </select>
+                  <small className="models-ready">✓ {providerModels.length} models loaded from your account</small>
+                </>}
+                {apiKey.trim() && !modelsLoading && modelsError && <>
+                  <p className="models-error">{modelsError}</p>
+                  <label className="manual-model-label">Enter a model ID manually<input value={model} onChange={(event) => setModel(event.target.value)} placeholder={provider === "gemini" ? "gemini model ID" : "Exact model ID"} /></label>
+                </>}
+              </div>
+            </div>}
 
             {(busy || generationSteps.length > 0 || generationError) && <div className={`generation-stream ${generationError ? "error" : ""}`}>
               <div><strong>{generationError ? "Generation stopped" : busy ? "Generating live" : "Generation complete"}</strong>{busy && <span><i /> STREAMING</span>}</div>
@@ -481,7 +549,7 @@ export function McpGlassbox() {
               {generationError && <p className="generation-error">{generationError}</p>}
             </div>}
 
-            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy}>{busy ? "Streaming generation…" : generationError ? "Try generation again →" : `✦ Generate with ${providerOptions.find((option) => option.id === provider)?.name}`}</button> : (
+            {!generated ? <button className="generate-button" onClick={generateServer} disabled={busy || (provider !== "demo" && (!apiKey.trim() || !model.trim()))}>{busy ? "Streaming generation…" : generationError ? "Try generation again →" : provider !== "demo" && !apiKey.trim() ? "Paste a key to continue" : provider !== "demo" && !model.trim() ? "Choose a model to continue" : `✦ Generate with ${providerOptions.find((option) => option.id === provider)?.name}`}</button> : (
               <div className="generated-card">
                 <div><span>✓</span><p><strong>{generated.name} is ready to run</strong><small>{generated.logicSummary}</small></p></div>
                 <dl><div><dt>INPUTS</dt><dd>{(generated.arguments || [{ name: generated.argument }]).map((item) => item.name).join(", ")}</dd></div><div><dt>LOGIC</dt><dd>{generated.operation}</dd></div><div><dt>EXAMPLE</dt><dd>{generated.sampleInput}</dd></div></dl>

@@ -43,10 +43,11 @@ test("server-renders the minimal OpenMCP UI experience", async () => {
 });
 
 test("ships the live MCP routes, social card, and Netlify configuration", async () => {
-  const [mcpRoute, generatorRoute, routerRoute, componentSource, netlifyConfig] = await Promise.all([
+  const [mcpRoute, generatorRoute, routerRoute, providerModelsRoute, componentSource, netlifyConfig] = await Promise.all([
     readFile(new URL("../app/api/mcp/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/generate-tool/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/api/route-intent/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/provider-models/route.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/mcp-glassbox.tsx", import.meta.url), "utf8"),
     readFile(new URL("../netlify.toml", import.meta.url), "utf8"),
   ]);
@@ -62,6 +63,8 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(generatorRoute, /api\.openai\.com/);
   assert.match(generatorRoute, /api\.anthropic\.com/);
   assert.match(generatorRoute, /openrouter\.ai/);
+  assert.match(generatorRoute, /generativelanguage\.googleapis\.com/);
+  assert.match(generatorRoute, /streamGenerateContent/);
   assert.match(generatorRoute, /slugify/);
   assert.match(generatorRoute, /text\/event-stream/);
   assert.match(generatorRoute, /streamOpenAiCompatible/);
@@ -69,11 +72,21 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(routerRoute, /chooseTool/);
   assert.match(routerRoute, /extractArguments/);
   assert.match(routerRoute, /The client read your request/);
+  assert.match(providerModelsRoute, /api\.openai\.com\/v1\/models/);
+  assert.match(providerModelsRoute, /api\.anthropic\.com\/v1\/models/);
+  assert.match(providerModelsRoute, /openrouter\.ai\/api\/v1\/models\/user/);
+  assert.match(providerModelsRoute, /generativelanguage\.googleapis\.com\/v1beta\/models/);
+  assert.match(providerModelsRoute, /Cache-Control/);
   assert.match(componentSource, /Let the client choose & run/);
   assert.match(componentSource, /Choose how to generate the logic/);
   assert.match(componentSource, /What happened, step by step/);
   assert.match(componentSource, /Generating live/);
   assert.match(componentSource, /LIVE MODEL OUTPUT/);
+  assert.match(componentSource, /models loaded from your account/);
+  assert.match(componentSource, /Gemini/);
+  assert.match(componentSource, /Built with/);
+  assert.match(componentSource, /Manish Sharma/);
+  assert.match(componentSource, /github\.com\/MANISH007700/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));

@@ -151,6 +151,7 @@ function pause(ms: number) {
 }
 
 function providerError(provider: string, status: number, message: string) {
+  if (status === 400) return message || `${provider} could not use that model for this request.`;
   if (status === 401) return `${provider} rejected the API key. Check that it is active and try again.`;
   if (status === 402) return `${provider} says this account has insufficient credits.`;
   if (status === 403) return `${provider} blocked this request or the key lacks permission.`;
@@ -271,6 +272,39 @@ async function streamAnthropic(
   return text;
 }
 
+async function streamGemini(
+  model: string,
+  apiKey: string,
+  userPrompt: string,
+  signal: AbortSignal,
+  onToken: (token: string) => void,
+) {
+  const modelId = model.replace(/^models\//, "");
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`, {
+    method: "POST",
+    signal,
+    headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: contract }] },
+      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+      generationConfig: { maxOutputTokens: 500, responseMimeType: "application/json" },
+    }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, "Gemini"));
+  let text = "";
+  await consumeSse(response, (payload) => {
+    const error = payload.error as { message?: string; code?: number } | undefined;
+    if (error) throw new Error(providerError("Gemini", Number(error.code || 500), error.message || ""));
+    const candidates = payload.candidates as { content?: { parts?: { text?: string }[] } }[] | undefined;
+    const token = candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    if (token) {
+      text += token;
+      onToken(token);
+    }
+  });
+  return text;
+}
+
 export async function POST(request: Request) {
   let body: RequestBody;
   try {
@@ -311,7 +345,7 @@ export async function POST(request: Request) {
         }
 
         if (!apiKey || !model) throw new Error("Model ID and API key are required for this provider.");
-        const label = provider === "openrouter" ? "OpenRouter" : provider === "anthropic" ? "Anthropic" : "OpenAI";
+        const label = provider === "openrouter" ? "OpenRouter" : provider === "anthropic" ? "Anthropic" : provider === "gemini" ? "Gemini" : "OpenAI";
         send("status", { message: provider === "openrouter" ? `Checking OpenRouter model “${model}”…` : `Connecting to ${label}…` });
         const userPrompt = `Tool name: ${toolName}\nWhat it should do: ${intent}`;
         const onToken = (text: string) => send("token", { text });
@@ -319,6 +353,9 @@ export async function POST(request: Request) {
         if (provider === "anthropic") {
           send("status", { message: "Model connected. Streaming its definition now…" });
           text = await streamAnthropic(model, apiKey, userPrompt, abortController.signal, onToken);
+        } else if (provider === "gemini") {
+          send("status", { message: "Gemini connected. Streaming its definition now…" });
+          text = await streamGemini(model, apiKey, userPrompt, abortController.signal, onToken);
         } else {
           text = await streamOpenAiCompatible(
             provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.openai.com/v1/chat/completions",
@@ -337,7 +374,7 @@ export async function POST(request: Request) {
         send("result", { tool });
       } catch (caught) {
         const message = caught instanceof Error
-          ? caught.name === "AbortError" ? "Generation took too long and was stopped after 50 seconds. Try a faster model such as openrouter/free." : caught.message
+          ? caught.name === "AbortError" ? "Generation took too long and was stopped after 50 seconds. Try a faster model." : caught.message
           : "Tool generation failed";
         send("error", { message });
       } finally {
