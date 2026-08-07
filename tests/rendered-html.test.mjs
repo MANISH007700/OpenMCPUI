@@ -43,6 +43,7 @@ test("server-renders the minimal OpenMCP UI experience", async () => {
   assert.match(html, /Connect client/);
   assert.match(html, /Ask naturally/);
   assert.match(html, /Create your own server/);
+  assert.match(html, /Generated servers stay in this browser/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
   assert.doesNotMatch(html, /mcp\.figma\.com\/mcp\/html-to-design\/capture\.js/i);
 });
@@ -101,6 +102,8 @@ test("ships the live MCP routes, social card, and Netlify configuration", async 
   assert.match(componentSource, /What information does it need/);
   assert.match(componentSource, /View generated MCP code/);
   assert.match(componentSource, /input" : "inputs"} this tool expects/);
+  assert.match(componentSource, /openmcpui\.custom-servers\.v1/);
+  assert.match(componentSource, /JSON\.stringify\(customServers\.slice\(-12\)\)/);
   assert.match(netlifyConfig, /command\s*=\s*"npm run build:netlify"/);
   assert.match(netlifyConfig, /publish\s*=\s*"\.next"/);
   await access(new URL("../public/og.png", import.meta.url));

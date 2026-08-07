@@ -91,6 +91,33 @@ const builtInServers: McpServer[] = [
   },
 ];
 
+const CUSTOM_SERVER_STORAGE_KEY = "openmcpui.custom-servers.v1";
+
+function restoredCustomServers(raw: string | null): McpServer[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((server): server is McpServer => {
+      if (!server || typeof server !== "object") return false;
+      const candidate = server as Partial<McpServer>;
+      return candidate.custom === true
+        && typeof candidate.id === "string" && candidate.id.startsWith("custom-")
+        && typeof candidate.name === "string" && candidate.name.length <= 80
+        && typeof candidate.description === "string" && candidate.description.length <= 240
+        && typeof candidate.endpoint === "string" && candidate.endpoint.startsWith("/api/mcp?")
+        && typeof candidate.example === "string" && candidate.example.length <= 500
+        && Array.isArray(candidate.inputs)
+        && candidate.inputs.every((input) => input
+          && typeof input.name === "string"
+          && (["string", "number", "boolean"] as string[]).includes(input.type)
+          && typeof input.placeholder === "string");
+    }).slice(-12);
+  } catch {
+    return [];
+  }
+}
+
 const providerOptions: { id: Provider; name: string; detail: string; badge?: string }[] = [
   { id: "demo", name: "Built-in", detail: "Instant · no API key", badge: "Recommended" },
   { id: "openai", name: "OpenAI", detail: "Use your model and key" },
@@ -192,6 +219,7 @@ export function McpGlassbox() {
   const [generationError, setGenerationError] = useState("");
   const [generatedCodeOpen, setGeneratedCodeOpen] = useState(false);
   const [serverCodeOpen, setServerCodeOpen] = useState(false);
+  const [storageReady, setStorageReady] = useState(false);
 
   const selectedServer = servers.find((server) => server.id === selectedServerId) || servers[0];
   const connectedServer = servers.find((server) => server.id === connectedServerId) || null;
@@ -202,6 +230,20 @@ export function McpGlassbox() {
     if (toolInputs.some((input) => !input.placeholder.trim())) return "Add an example value for every input.";
     return "";
   }, [toolInputs]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const restored = restoredCustomServers(window.localStorage.getItem(CUSTOM_SERVER_STORAGE_KEY));
+      if (restored.length) setCustomServers(restored);
+      setStorageReady(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    window.localStorage.setItem(CUSTOM_SERVER_STORAGE_KEY, JSON.stringify(customServers.slice(-12)));
+  }, [customServers, storageReady]);
 
   useEffect(() => {
     if (provider === "demo" || apiKey.trim().length < 8) return;
@@ -522,12 +564,13 @@ export function McpGlassbox() {
             {servers.map((server) => (
               <button key={server.id} className={`server-item ${selectedServerId === server.id ? "selected" : ""}`} onClick={() => selectServer(server.id)}>
                 <span className={`server-glyph ${server.accent}`}>{server.glyph}</span>
-                <div><strong>{server.name}</strong><small>{server.toolCount || 0} tools · {server.custom ? "created by you" : "ready"}</small></div>
+                <div><strong>{server.name}</strong><small>{server.toolCount || 0} tools · {server.custom ? "saved in this browser" : "ready"}</small></div>
                 {connectedServerId === server.id ? <b className="connected-dot" title="Client connected" /> : <b>›</b>}
               </button>
             ))}
           </div>
           <button className="new-server-card" onClick={() => setCreateOpen(true)}><span>＋</span><div><strong>Create your own server</strong><small>AI writes the safe tool logic</small></div></button>
+          <p className="local-save-note">Generated servers stay in this browser. API keys never do.</p>
         </aside>
 
         <section className="server-detail">
