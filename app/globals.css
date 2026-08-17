@@ -55,7 +55,7 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 
 .minimal-hero { max-width: 1160px; margin: 0 auto; padding: 82px 24px 52px; text-align: center; }
 .minimal-hero > span, .modal-eyebrow { color: var(--green); font: 11px var(--mono); letter-spacing: .14em; }
-.minimal-hero h1 { margin: 18px 0 16px; font-size: clamp(52px, 6.6vw, 88px); line-height: .98; letter-spacing: -.025em; font-weight: 680; }
+.minimal-hero h1 { margin: 18px 0 16px; font-size: clamp(52px, 6.6vw, 88px); line-height: .98; letter-spacing: .01em; font-weight: 680; }
 .minimal-hero h1 em { color: var(--violet); font-style: normal; }
 .minimal-hero > p { margin: 0 auto; max-width: 760px; color: var(--muted); font-size: 20px; line-height: 1.6; }
 .three-steps { max-width: 920px; margin: 44px auto 0; display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 16px; }
