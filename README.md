@@ -1,100 +1,165 @@
-# vinext-starter
+# OpenMCP UI
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+<div align="center">
 
-## Prerequisites
+[![Netlify Status](https://api.netlify.com/api/v1/badges/ee80ba91-355f-4c9a-af77-e5dcfbdb7c4b/deploy-status)](https://app.netlify.com/projects/openmcpui/deploys)
+![MCP](https://img.shields.io/badge/Model_Context_Protocol-2026--07--28-6C5CE7)
+![Next.js](https://img.shields.io/badge/Next.js-16.3.1-000000?logo=nextdotjs)
+![React](https://img.shields.io/badge/React-19.2.8-149ECA?logo=react)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.9.3-3178C6?logo=typescript)
+
+**A visual MCP playground for connecting servers, routing natural-language requests, and watching every tool call happen.**
+
+[Live demo](https://openmcpui.netlify.app) · [Report an issue](https://github.com/MANISH007700/OpenMCPUI/issues)
+
+</div>
+
+![OpenMCP UI — the user asks, the client chooses, and the server runs](./public/og.png)
+
+## What OpenMCP UI does
+
+OpenMCP UI makes the Model Context Protocol visible. Instead of manually choosing
+a tool and preparing JSON arguments, you write a request in plain English. The
+client discovers the selected server's tools, chooses the best match, prepares
+the arguments, calls the tool, and explains the complete handoff.
+
+- Connect to three ready-to-use MCP server presets.
+- Route plain-English requests to the correct tool automatically.
+- Inspect the selected tool, prepared arguments, execution trace, and result.
+- Generate a custom single-tool MCP server without writing code.
+- Preview generated MCP TypeScript server code.
+- Use built-in generation or bring an OpenAI, Anthropic, OpenRouter, or Gemini key.
+- Keep generated servers in local browser storage across refreshes.
+- Run live weather, routing, rainfall, GitHub, time, calculation, text, JSON, and UUID examples.
+
+## How it works
+
+```mermaid
+flowchart LR
+    U["1. Ask in plain English"] --> C["2. MCP client"]
+    S["Selected MCP server"] -->|"initialize + tools/list"| C
+    C -->|"match intent + prepare arguments"| T["3. Chosen tool"]
+    T -->|"tools/call"| S
+    S --> R["4. Structured result"]
+    R --> V["5. Visible trace + answer"]
+```
+
+1. **Pick a server.** Choose Utility, Web Data, Productivity, or a server you generated.
+2. **Connect the client.** The client initializes the MCP session and requests the server's tool list.
+3. **Ask naturally.** `/api/route-intent` compares your request with the available tool schemas.
+4. **Run the tool.** The client sends a JSON-RPC `tools/call` request to `/api/mcp`.
+5. **Watch the handoff.** The interface displays the routing reason, prepared arguments, server response, and final answer.
+
+## Included MCP servers
+
+### Utility server
+
+Arithmetic calculation, text transformation, JSON formatting, and UUID generation.
+
+### Web data server
+
+Live weather through Open-Meteo and public repository metadata through the GitHub API.
+
+### Productivity server
+
+Timezone-aware date and time plus a safe, non-persistent workspace-note demonstration.
+
+### Custom server workshop
+
+Describe a server, name its inputs, choose their types, and generate safe runnable
+logic. Built-in generation works without credentials. Optional provider-backed
+generation supports OpenAI, Anthropic, OpenRouter, and Gemini.
+
+## API routes
+
+- `POST /api/mcp` — MCP JSON-RPC discovery, tool listing, and tool execution.
+- `POST /api/route-intent` — selects a tool and extracts schema-aware arguments.
+- `POST /api/generate-tool` — streams a safe generated tool definition using SSE.
+- `POST /api/provider-models` — validates a provider key and loads its available models.
+
+## Run locally
+
+### Requirements
 
 - Node.js `>=22.13.0`
+- npm
 
-## Quick Start
+### Setup
 
 ```bash
-npm install
+git clone https://github.com/MANISH007700/OpenMCPUI.git
+cd OpenMCPUI
+npm ci
 npm run dev
-npm run build
 ```
 
-This starter does not use `wrangler.jsonc`.
+Open [http://localhost:3000](http://localhost:3000).
 
-## Included Shape
+No environment variables are required for the built-in experience. Provider API
+keys are entered in the interface only when you choose provider-backed generation.
 
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+## Useful commands
 
-## Workspace Auth Headers
-
-Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
-
-The user ID is stable for the same user on the same Site and different across Sites. Email and name are intended for display or contact purposes.
-
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get("oai-authenticated-user-id");
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
+```bash
+npm run dev            # Start the vinext development server
+npm run lint           # Run ESLint
+npm test               # Build and run the automated tests
+npm run build          # Build the Cloudflare/vinext target
+npm run build:netlify  # Build the Netlify/Next.js target
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+## Deployment
 
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
+The production application is deployed at
+**[openmcpui.netlify.app](https://openmcpui.netlify.app)**.
 
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
+Netlify reads `netlify.toml` and uses:
 
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
+- **Build command:** `npm run build:netlify`
+- **Publish directory:** `.next`
+- **Node.js:** `22`
+- **Next.js runtime:** Netlify Next.js Runtime
 
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
+Manual production deployment:
 
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
+```bash
+npx netlify-cli link --name openmcpui
+npx netlify-cli deploy --prod --build
+```
 
-## Useful Commands
+## Security and data handling
 
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+- API keys stay in React state and are sent only for model lookup or the active generation request.
+- API keys are not written to local storage or committed to the repository.
+- Only generated custom-server definitions are persisted in browser local storage.
+- Generated tools are restricted to an allowlist of safe operations; arbitrary code is not executed.
+- Arithmetic uses a dedicated parser rather than JavaScript `eval`.
+- Provider and live-data requests have explicit error handling and timeouts.
 
-## Learn More
+## Project structure
 
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+```text
+app/
+  api/
+    generate-tool/   Streaming tool generation
+    mcp/             MCP JSON-RPC server
+    provider-models/ Provider model discovery
+    route-intent/    Natural-language tool routing
+  mcp-glassbox.tsx   Interactive client and server workshop
+  globals.css        Complete visual system
+tests/               Build and behavior tests
+worker/              Cloudflare worker entry point
+public/              Icons and social preview
+netlify.toml         Netlify production configuration
+```
+
+## Built with
+
+[Next.js](https://nextjs.org) · [React](https://react.dev) ·
+[TypeScript](https://www.typescriptlang.org) · [vinext](https://github.com/cloudflare/vinext) ·
+[Cloudflare](https://www.cloudflare.com) · [Netlify](https://www.netlify.com) ·
+[Drizzle ORM](https://orm.drizzle.team)
+
+---
+
+Built by [Manish Sharma](https://github.com/MANISH007700).
